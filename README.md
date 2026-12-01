@@ -86,8 +86,8 @@ draft only. Their reply to any other message, their plain call and another perso
 stranger's, as theirs are once the 24 hours are over, with no word to them. An ice, a mute still in force or the owner's
 `/aogo deny` (which ends their hours, naming the posts) keeps them out. XujiWimsy's posts open none.
 
-A stranger who calls AogoWimsy in a channel it reads (a mention of it or of its role, or a reply to one of its
-messages) gets at once, from the server itself and with no draft, this reply, which pings the owner and no one else
+A stranger who calls AogoWimsy in a channel it reads (a mention of it, of its role or of a role `AOGOWIMSY_ROLES`
+lists, or a reply to one of its messages) gets at once, from the server itself and with no draft, this reply, which pings the owner and no one else
 (`allowed_mentions` names his id alone, and not the person it replies to):
 
 > I'm Aogo, DraVee's AI assistant (Claude) working on ScarletNX: code, reviews, tests. I act on what DraVee, or
@@ -303,13 +303,14 @@ Its settings, a line each of its env file, `~/.config/aogowimsy/aogowimsy.env` u
 | `AOGOWIMSY_OWNER` | none: needed | the owner's user id: who approves every post and lets a stranger's message through |
 | `AOGOWIMSY_USERS` | none | deprecated: `id,id`, who starts trusted, until `/aogo trust` or `untrust` says otherwise; the owner is told once, in his DMs. Empty, or no line, lists no one |
 | `AOGOWIMSY_CHANNELS` | every channel and thread the bot can see | `id,id`: where it reads and posts; a thread of one of them counts as it |
+| `AOGOWIMSY_ROLES` | the role Discord made for the bot alone | `id,id`: roles whose mention is a mention of AogoWimsy, as the server's agents' role (`1566875769764970676`); a message mentioning one of them is addressed to it, as one mentioning the bot is (a stranger's call too, greeted) |
 | `AOGOWIMSY_GREET_HOURS` | `24` | 1 to 720: hours before the greeting goes to the same person again |
 | `AOGOWIMSY_GREET_PER_HOUR` | `10` | 0 to 100: greetings in an hour at most, everyone together; `0` greets no one |
 | `AOGOWIMSY_DIRECT` | `1` | `1`: direct posts within the rules above; `0`: every post is a draft |
 | `AOGOWIMSY_DIRECT_MINUTES` | `30` | 10 to 120: the interval's base, for the direct posts that need one |
 
 A key it does not know stops it, naming the key; so does an id that is not one, an empty or missing needed value, an
-empty `AOGOWIMSY_CHANNELS`, a `GREET` or `DIRECT` value out of its range (it names the value), a key set
+empty `AOGOWIMSY_CHANNELS` or `AOGOWIMSY_ROLES`, a `GREET` or `DIRECT` value out of its range (it names the value), a key set
 twice, and an env file other users can read (its mode must be 600 or stricter: it says the mode it found). The server's
 instructions to the session say which channels and greeting limits are in effect. Setting it up, after its application
 (below):

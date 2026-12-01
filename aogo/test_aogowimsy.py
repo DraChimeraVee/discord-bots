@@ -43,7 +43,7 @@ TOKEN = 'MTAwMDAw.fake-token_for.tests'
 PNG = b'\x89PNG\r\n\x1a\n a fake image'
 BOT, OWNER, FRIEND, STRANGER, OTHER_PERSON = (f'10000000000000000{n:02d}' for n in (1, 2, 3, 4, 5))
 GUILD, OTHER_GUILD = '200000000000000001', '200000000000000002'
-BOT_ROLE, OTHER_BOT_ROLE, HELPERS_ROLE = (f'70000000000000000{n:02d}' for n in (1, 2, 3))
+BOT_ROLE, OTHER_BOT_ROLE, HELPERS_ROLE, AGENTS_ROLE = (f'70000000000000000{n:02d}' for n in (1, 2, 3, 4))
 GENERAL, HELP, OTHER, THREAD, OTHER_THREAD, NEW_THREAD = (f'3000000000000000{n:02d}' for n in (1, 2, 3, 11, 12, 13))
 DM, FRIEND_DM, STRANGER_DM = '400000000000000001', '400000000000000002', '400000000000000003'
 WIMSY = f'{aw.WIMSY}:600000000000000001'  # the owner's custom emoji, as a reaction's path names it
@@ -505,6 +505,16 @@ class EnvFile(unittest.TestCase):
         self.assertIn(f'channels {GENERAL} and their threads', listed)
         said = self.refused(GOOD_ENV.replace(f'{GENERAL}, {HELP}', ''))
         self.assertIn('AOGOWIMSY_CHANNELS is empty: list id,id, or take the line out', said)
+
+    def test_roles_lists_the_roles_whose_mention_is_the_bots_and_a_bad_one_is_named(self):
+        self.assertEqual(aw.read_settings(self.env(GOOD_ENV)).roles, frozenset())
+        settings = aw.read_settings(self.env(GOOD_ENV + f'AOGOWIMSY_ROLES = {AGENTS_ROLE}, {HELPERS_ROLE}\n'))
+        self.assertEqual(settings.roles, frozenset({AGENTS_ROLE, HELPERS_ROLE}))
+        said = self.refused(GOOD_ENV + 'AOGOWIMSY_ROLES=\n')
+        self.assertIn("AOGOWIMSY_ROLES is empty: list id,id, or take the line out for the bot's own role alone", said)
+        said = self.refused(GOOD_ENV + f'AOGOWIMSY_ROLES={AGENTS_ROLE},agents\n')
+        self.assertIn('AOGOWIMSY_ROLES item 2 is "agents", not a Discord id (17 to 20 digits)', said)
+        self.assertIn('\n# AOGOWIMSY_ROLES=id,id\n', (HERE / 'aogowimsy.env.example').read_text())
 
     def test_mode_600_and_stricter_are_taken(self):
         for mode in (0o600, 0o400):
@@ -2239,6 +2249,21 @@ class Channels(Hearing):
         self.heard(HELP, FRIEND, 'another bot, a plain role', mention_roles=[OTHER_BOT_ROLE, HELPERS_ROLE, GUILD])
         self.assertEqual(len(self.pushes), 1)
 
+    def test_a_mention_of_a_role_roles_lists_is_a_mention_of_aogo_as_its_own_roles_is(self):
+        self.heard(HELP, FRIEND, f'<@&{AGENTS_ROLE}> before the key', mention_roles=[AGENTS_ROLE])
+        self.assertEqual(self.pushes, [])
+        self.bot.settings = self.settings._replace(roles=frozenset({AGENTS_ROLE}))
+        number = self.heard(HELP, FRIEND, f'<@&{AGENTS_ROLE}> who takes this?', mention_roles=[AGENTS_ROLE])
+        meta = {'kind': 'message', 'author': 'friend', 'author_id': FRIEND, 'channel': HELP, 'message_id': number}
+        self.assertEqual(self.pushes, [(f'<@&{AGENTS_ROLE}> who takes this?', meta | self.about(FRIEND))])
+        written = self.heard(HELP, FRIEND, f'<@&{AGENTS_ROLE}> written, pinging no one')  # a Wimsy's post
+        self.assertEqual(self.pushes[-1][1]['message_id'], written)
+        self.heard(HELP, FRIEND, f'<@&{HELPERS_ROLE}> a role it does not list', mention_roles=[HELPERS_ROLE])
+        self.assertEqual(len(self.pushes), 2)
+        self.assertEqual(self.bot.roles(), {BOT_ROLE, AGENTS_ROLE})  # its own still counts
+        self.heard(GENERAL, OTHER_BOT, f'<@&{AGENTS_ROLE}> a bot no one listed', mention_roles=[AGENTS_ROLE])
+        self.assertEqual((len(self.pushes), self.fake.posts('POST', f'/channels/{GENERAL}/messages')), (2, []))
+
     def test_the_owners_reply_mentioning_aogos_role_carries_the_message_he_replied_to(self):
         theirs = self.fake.say(GENERAL, STRANGER, 'the percent is the current game only')
         asked = f'<@&{BOT_ROLE}> also fix this'
@@ -2479,6 +2504,9 @@ class Greet(Hearing):
         self.assertEqual([line for line in self.logs if line.startswith('greet')], [said + 'in the last hour)'])
         role = self.heard(HELP, OTHER_PERSON, f'<@&{BOT_ROLE}> and you?', mention_roles=[BOT_ROLE])
         self.assertEqual(self.answered(HELP), [role])  # its role, as Discord's autocomplete picks it, calls it too
+        self.bot.settings = self.settings._replace(roles=frozenset({AGENTS_ROLE}))
+        listed = self.heard(HELP, CALLERS[0], f'<@&{AGENTS_ROLE}> anyone?', mention_roles=[AGENTS_ROLE])
+        self.assertEqual(self.answered(HELP), [role, listed])  # a role ROLES lists calls it as its own does
         self.assertNotIn(STRANGER, ' '.join(self.logs))
         self.assertNotIn('who is this', ' '.join(self.logs))
 

@@ -60,9 +60,10 @@ session answers and starts it again. Its instructions ask the session to run it 
 shows its model no server's instructions (it saves them to ~/.gemini/antigravity-cli/mcp/<server>/instructions.md and
 lists the tools' names), so each tool result says so too while no listener of the session's waits.
 
-A stranger (neither the owner, trusted nor allowed) who calls AogoWimsy in a channel it reads (a mention of it or its
-role, or a reply to one of its messages; a person's, not a bot's nor a webhook's) gets at once, from the server
-itself, with no draft, GREETING as a reply: a fixed line saying who Aogo is that pings the owner and no one else.
+A stranger (neither the owner, trusted nor allowed) who calls AogoWimsy in a channel it reads (a mention of it, of its
+role or of one <PREFIX>_ROLES lists, or a reply to one of its messages; a person's, not a bot's nor a webhook's) gets
+at once, from the server itself, with no draft, GREETING as a reply: a fixed line saying who Aogo is that pings the
+owner and no one else.
 Once a person each GREET_HOURS hours and GREET_PER_HOUR an hour at most, everyone together (env file keys may set
 both); past a limit
 the call is only counted, as any other stranger's message, and the session hears nothing of a call either way. The
@@ -225,6 +226,7 @@ class Identity(NamedTuple):
             *(self.key(name) for name in ('TOKEN', 'OWNER', 'USERS', 'CHANNELS')),
             *self.greet_keys,
             *self.direct_keys,
+            self.key('ROLES'),
         )
 
     @property
@@ -600,6 +602,7 @@ class Settings(NamedTuple):
     greet_per_hour: int = GREET_PER_HOUR
     direct: bool = True  # False: every post is a draft
     direct_minutes: int = DIRECT_MINUTES  # the interval's base
+    roles: frozenset = frozenset()  # the roles whose mention is the bot's, besides the one Discord made for it
 
 
 class Standing(NamedTuple):
@@ -689,7 +692,7 @@ def whole(value, what, default, low, high):
 def read_settings(path, identity=AOGO):
     """the settings in an env file, or Refused naming what is wrong: its mode, a line, a key or a value"""
     title, keys = identity.title, identity.keys
-    token_key, channels_key = identity.key('TOKEN'), identity.key('CHANNELS')
+    token_key, channels_key, roles_key = identity.key('TOKEN'), identity.key('CHANNELS'), identity.key('ROLES')
     try:
         mode = stat.S_IMODE(os.stat(path).st_mode)
         text = Path(path).read_text(encoding='utf-8')
@@ -723,6 +726,8 @@ def read_settings(path, identity=AOGO):
         raise Refused(
             f'{path}: {channels_key} is empty: list id,id, or take the line out for every channel the bot can see'
         )
+    if values.get(roles_key) == '':
+        raise Refused(f"{path}: {roles_key} is empty: list id,id, or take the line out for the bot's own role alone")
     token = values[token_key]
     for place, letter in enumerate(token, 1):
         if not TOKEN_LETTER.fullmatch(letter):
@@ -746,7 +751,8 @@ def read_settings(path, identity=AOGO):
         direct = values.get(key, '1') == '1'
         if minutes_key in values:
             minutes = whole_text(path, minutes_key, values[minutes_key], *DIRECT_RANGE)
-    return Settings(token, owner, users, channels, identity, *limits, direct, minutes)
+    roles = id_list(path, roles_key, values[roles_key]) if roles_key in values else frozenset()
+    return Settings(token, owner, users, channels, identity, *limits, direct, minutes, roles)
 
 
 def whole_text(path, key, value, low, high):
@@ -1913,10 +1919,10 @@ def who_let(author=None):
 
 
 def mentions_me(message, me, roles):
-    """whether a message mentions the bot's user or its role: the one Discord makes for a bot, of its name, which
-    @Aogo may pick as well (DraVee's of 2026-10-24 did). A mention written in the text counts though it pinged no
-    one: Discord builds a message's mentions from the pings its poster allowed, and a Wimsy's post allows none, so
-    the other Wimsy's call reaches it only so"""
+    """whether a message mentions the bot's user or one of roles (Wimsy.roles): the one Discord makes for a bot, of
+    its name, which @Aogo may pick as well (DraVee's of 2026-10-24 did), and those its env file's ROLES lists. A
+    mention written in the text counts though it pinged no one: Discord builds a message's mentions from the pings its
+    poster allowed, and a Wimsy's post allows none, so the other Wimsy's call reaches it only so"""
     if any(user.get('id') == me for user in message.get('mentions') or []):
         return True
     if any(role in roles for role in message.get('mention_roles') or []):
@@ -2367,14 +2373,15 @@ class Wimsy:
         return self.known['me']
 
     def roles(self):
-        """the roles Discord made for the bot, one a server: asked once, and again after the gateway says it joined
-        a server"""
+        """the roles whose mention is the bot's: those Discord made for it, one a server, asked once and again after
+        the gateway says it joined a server; and those its env file's ROLES lists, as the agents' role (DraVee,
+        2026-12-01: "add support to @agents role mentioning")"""
         if 'roles' not in self.known:
             me, found = self.me(), set()
             for guild in self.discord('GET', '/users/@me/guilds'):
                 found |= bot_roles(self.discord('GET', f'/guilds/{guild["id"]}/roles'), me)
             self.known['roles'] = found
-        return self.known['roles']
+        return self.known['roles'] | self.settings.roles
 
     def dm(self):
         if 'dm' not in self.known:
