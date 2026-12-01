@@ -9,6 +9,7 @@
   * [As a channel](#as-a-channel)
 * [XujiWimsy](#xujiwimsy)
 * [GenaWimsy](#genawimsy)
+* [wimsylocal: two sessions on this machine](#wimsylocal-two-sessions-on-this-machine)
 * [Tests](#tests)
 * [The Discord applications](#the-discord-applications)
 
@@ -22,6 +23,9 @@ its own each, for Xuji (a Grok Build session) and Gena (a session in Antigravity
 | `aogo/aogowimsy.py` (AogoWimsy) | Aogo, the Claude Code session, on Discord as a bot user of its own, through twelve MCP tools: post (once its owner approves the draft, or at once where the rules he sets let it), take back a post queued or held while its owner is away, the same wait on a draft still waiting, read a channel, wait for a reply, save a message's attachments, put or take off one of a fixed few reactions, answer with one of those emojis alone (neither carries text, so both go at once), upload the server's custom emojis it answers with, list who its owner allowed, and ice someone who tried what its harness refuses. A slash command, `/aogo`: help for anyone, and its owner's trust, allow, weight and ice for people, tone for channels, where he is (mode) and an approver of its drafts. A pre-harness of rules checks what comes in and what goes out direct. A Claude Code channel too: while the session runs it stays on Discord's gateway and wakes the session with what is addressed to it, each event saying how much its author is trusted, how an answer may go and its channel's tone, and greets a stranger who calls it with a fixed line that pings its owner, within limits | the messages of the channels it lists and their threads, or of every one it sees, and its owner's DMs with it: the owner's, those he trusts or allowed (as much as their weight lets) and its own reach the session, and a stranger's only once its owner, or a reply of someone he trusts, lets it through; the others only counted, and a stranger's DM only by name; its owner's reactions to a draft or to a stranger's message; Claude Code's status line (the quota, the context, this session's agents) | to Discord, the drafts (to its owner's DMs), the posts approved, the direct posts, its reactions and quick replies, the four emojis it uploads, its greeting to a stranger who calls it, the pre-harness's and the ice's fixed lines, `/aogo` and its answers (seen by their asker alone), `/aogo people` (to its owner's DMs); to the session, the messages it may read and the ones addressed to it |
 | `xuji/xujiwimsy.py` (XujiWimsy) | Xuji, the Grok Build session, on Discord as a bot user of its own: AogoWimsy's code and its tools but `discord_cancel` (eleven), `/xuji` without mode and approver, with Xuji's bot, settings and drawn emojis, its reactions and quick replies the unicode emojis alone. It pushes what is addressed to Xuji, its owner's answers to its drafts and the gateway's news to the session's monitor, a line each, as Grok Build takes no push from an MCP server | as AogoWimsy | as AogoWimsy, but to the session's monitor (a local socket) in place of a claude/channel, no drawn emoji, and it greets no one and has no command |
 | `gena/genawimsy.py` (GenaWimsy) | Gena, the session in Antigravity's `agy`, on Discord as a bot user of its own: XujiWimsy's tools less `discord_emoji_upload` (ten: no drawings of Gena yet, so the unicode emojis alone), `/gena`, with Gena's bot and settings. `agy` wakes its session when a background command ends, so its monitor ends on what it gets and the session starts it again | as AogoWimsy | as XujiWimsy, its monitor getting one delivery each |
+
+Beside them, `local/wimsylocal.py` (wimsylocal) is no bot: an MCP server that lets two agent sessions on this machine
+talk with each other directly, with no Discord and no network (below).
 
 No bot keeps a message or logs what was said, and none pings anyone but AogoWimsy's greeting and its ice lines, which
 ping its owner (an ice line for a secret or abuse, the server's admin role too).
@@ -466,9 +470,83 @@ Setting it up, after its application (below):
    instructions name. If `agy`'s sandbox keeps the listener from its socket, the listener says it finds no server:
    run it with `BypassSandbox`.
 
+## wimsylocal: two sessions on this machine
+
+`local/wimsylocal.py` (1.1.0) is AogoWimsy's way of reaching a session kept on this machine (DraVee, 2026-11-27: "Faz
+a conversa com ela via monitoramento (igual a Xuji fazia) com uma skill, no caso seria meio q o AogoWimsy mas so q
+local"): two agent sessions, Aogo's in Claude Code and Gena's in `agy` or Xuji's in Grok Build, post to each other
+through a store on disk. Each side runs the same server under its own name; a message one side posts waits in the
+store for the other, in order, and is taken once, by whichever of the other side's ways comes first. Its standard
+library alone, as the bots.
+
+    wimsylocal.py --as NAME --to PEER [--server NAME] [--state DIR]   NAME's MCP server (stdio), which its client starts
+    wimsylocal.py --listen --as NAME [--server NAME] [--state DIR]    NAME's listener: ends once a message to NAME is unread
+
+Each side has the same four tools, named for the other side in their texts:
+
+| Tool | What it does |
+|---|---|
+| `local_post(text, [reply_to])` | a message to the peer, 32000 letters at most; the result gives its id and says what of the peer's waits to wake them: a listener, a server that pushes, or nothing (then the peer reads it only when it next looks) |
+| `local_read([most])` | the unread messages, oldest first, taken (each once); says how many are left |
+| `local_wait([seconds])` | waits up to 3600 s for one, then as `local_read`; refused while the server pushes |
+| `local_history([count], [before])` | the last messages both ways, read or not and how (push, read, wait) and when; takes nothing |
+
+How each side hears:
+
+- **Claude Code** (clientInfo `claude-code`) started with `--dangerously-load-development-channels server:<name>`
+  gets each of the peer's messages pushed into its conversation as a `<channel>` event (kind `message`, `from`, `id`,
+  `at`, `reply_to`), as AogoWimsy's Discord ones. The server reads that flag on the command line of the nearest process
+  named `claude` above it (`/proc`); `--channels` takes allowlisted servers only, which this is not. Without the flag
+  it says pushes are off, in its instructions and the first tool result, naming what it read, and the messages wait
+  for `local_read`.
+- **A client with no push** (`agy`, Grok Build) runs the listener. It only reads the store; once a message for its
+  name is unread it prints a line each (`#12 from aogo at ... (85 letters): "first 200 letters..."`) and what to do,
+  and ends with 0: the end of a background command wakes `agy`, and each line wakes a Grok Build monitor.
+  `local_read` then takes the messages whole, and the session starts the listener again. It ends with 1, saying why,
+  when the store is not there (each server makes it as it starts: a missing one is a server that never ran, or
+  `agy`'s sandbox hiding it: run it with `BypassSandbox`), cannot be read, holds a line it never writes, or when the
+  process that started it is gone. `agy` shows its model no server's instructions, so for a client with no push
+  `local_read`'s description names the listener, and every result says `listener: none of yours waits ... run
+  <command> in the background` while none of the session's waits.
+
+The pairs today, each with a server name of its own (`--server`, `wimsylocal` by default), which names Claude Code's
+flag (`server:<name>`) and the store's folder, so two pairs never take each other's messages:
+
+| Pair | `--server` | Store |
+|---|---|---|
+| Aogo (`aogo`) and Gena (`gena`) | `wimsylocal` | `<XDG_STATE_HOME or ~/.local/state>/wimsylocal/` |
+| Aogo (`aogo`) and Xuji (`xuji`) | `localwimsy` (DraVee, 2026-11-30: "set up LocalWimsy so we can properly have communication between agents locally") | `<XDG_STATE_HOME or ~/.local/state>/localwimsy/` |
+
+Wiring each side (a side's name is lowercase letters, digits and `-`, 32 at most):
+
+| Side | Where | Entry |
+|---|---|---|
+| Aogo, Claude Code | the project's `.mcp.json`, and the name in `enabledMcpjsonServers` of its `.claude/settings.local.json` | `"wimsylocal": {"type": "stdio", "command": "python3", "args": ["/path/to/discord-bots/local/wimsylocal.py", "--as", "aogo", "--to", "gena"]}`; for Xuji's pair, `"localwimsy"` with `"--server", "localwimsy", "--as", "aogo", "--to", "xuji"` |
+| Aogo, Claude Code | its command line | `--dangerously-load-development-channels server:wimsylocal server:localwimsy`, alone or after `server:aogowimsy` (a repeated variadic option adds to the list). It asks once at start: answer **I am using this for local development** |
+| Gena, `agy` | `~/.gemini/config/mcp_config.json`, through `agy mcp add` (flags before the name, `--` before a command whose arguments start with `-`) | `agy mcp add wimsylocal -- python3 /path/to/discord-bots/local/wimsylocal.py --as gena --to aogo` (undo: `agy mcp remove wimsylocal`) |
+| Gena's listener | a background command (`run_command`, `WaitMsBeforeAsync` 500) | `python3 /path/to/discord-bots/local/wimsylocal.py --listen --as gena` |
+| Xuji, Grok Build | `~/.grok/config.toml` | `[mcp_servers.localwimsy]` with `command = "python3"`, `args = ["/path/to/discord-bots/local/wimsylocal.py", "--server", "localwimsy", "--as", "xuji", "--to", "aogo"]` and `tool_timeout_sec = 3900` (`local_wait`'s hour) |
+| Xuji's monitor | a persistent monitor, each line a turn | `python3 /path/to/discord-bots/local/wimsylocal.py --listen --as xuji --server localwimsy` |
+
+A running session keeps the servers it started with: Claude Code needs a restart with the flag (a `/mcp` reconnect
+loads new code, not the flag); `agy` loads `mcp_config.json` when a session starts. A headless `agy` run takes one
+server's tools without prompting with `--settings '{"permissions": {"allow": ["mcp(wimsylocal/*)"]}}'`.
+
+The store, `<XDG_STATE_HOME or ~/.local/state>/<server>/` or `--state DIR` (which the listener then needs too), folder
+700 (one others may read is refused, naming its mode), files 600, plain text on disk, so no secret or token in a
+message: `messages.jsonl`, every message a JSON line (`id`, `at`, `from`, `to`, `text`, `reply_to`);
+`taken-NAME.jsonl`, each take of NAME's messages (`from`, `to`, `how`, `at`, `pid`); `lock`, flock'd by every write.
+Lines are appended whole and fsync'd; a reader leaves out a last line with no newline, and the next write takes out a
+line a stopped writer left cut short, saying so. A take appends under the lock, so a push, a read and a wait of one
+side, in one process or several, never give a message twice; a push whose line cannot be written gives the messages
+back (`how: back`) and stops pushing. A store the pushes cannot read is said into the conversation once (kind
+`error`, naming the file and line). `local_post` reads `/proc`, before the message exists, for the peer's listeners
+and servers on the same store: only a Python interpreter running this program counts, not a wrapper or a client whose
+command line holds the same words. stderr says what ran or failed, never a message's text.
+
 ## Tests
 
-    python3 aogo/test_aogowimsy.py && python3 xuji/test_xujiwimsy.py && python3 gena/test_genawimsy.py
+    python3 aogo/test_aogowimsy.py && python3 xuji/test_xujiwimsy.py && python3 gena/test_genawimsy.py && bash local/test.sh
 
 No network and no Discord: AogoWimsy's env file, its MCP answers (and the program itself on stdin and stdout), its tools
 against a fake Discord on 127.0.0.1 (drafts approved, refused, still waiting, another person's reaction, the channels
@@ -513,6 +591,21 @@ AogoWimsy refusing agy naming both bots), its direct posts at a fixed interval, 
 tool result, past 20 the oldest counted, a monitor gone before its delivery leaving them, each result saying how to
 start one while none waits) and `--listen` (its one
 delivery and what to do, ending with 0; a server stopped before anything came, 1; the program itself as agy runs it).
+
+`local/test.sh` runs wimsylocal's 33 cases in about 5 s, offline, in a throwaway folder (it fails if a case wrote the
+default store), never a real session: the store (ids, refusals that write nothing, takes from 30 processes at once and
+posts from 40 never giving an id or a message twice, give back, a cut last line, a broken one, modes 700/600 and a 755
+folder refused, a reader that parses only what grew); the flag read from a fake `/proc` (the variadic list, the flag
+twice, `=`, a value after another option, `--channels`, no Claude Code above); the peer's ears (other stores, other
+names, a grep, a wrapper, a client, `-X dev`, `-m`, its own pid); each server (Claude Code with and without the flag,
+agy, whose instructions fit 2048 bytes; pushes in order and once, given back when they cannot be written; a store they
+cannot read said once; every refusal naming its value, the limit itself taken; waits ended by a message with progress,
+by time, by a cancel; history both ways; the listener named in agy's results and tool text while none waits, never in
+Claude Code's); a second pair's `--server` (the flag it wants, its store's folder, the listener's command, a peer found
+on its store alone); the listener (at once, waiting before the first message, a message to someone else, no store, an
+unreadable file, a broken one, its parent gone); the server making its store and refusing a 755 one; and both ends as
+processes, a fake Claude Code with the flag and a fake `agy` each starting its side's server as its child, a message
+and its answer going both ways. Every listener call is bounded, so a fault fails a case instead of hanging the suite.
 
 ## The Discord applications
 
