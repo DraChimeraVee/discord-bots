@@ -45,6 +45,7 @@ BOT, OWNER, FRIEND, STRANGER, OTHER_PERSON = (f'10000000000000000{n:02d}' for n 
 GUILD, OTHER_GUILD = '200000000000000001', '200000000000000002'
 BOT_ROLE, OTHER_BOT_ROLE, HELPERS_ROLE, AGENTS_ROLE = (f'70000000000000000{n:02d}' for n in (1, 2, 3, 4))
 GENERAL, HELP, OTHER, THREAD, OTHER_THREAD, NEW_THREAD = (f'3000000000000000{n:02d}' for n in (1, 2, 3, 11, 12, 13))
+AGENTS, AGENTS_THREAD = '300000000000000004', '300000000000000015'  # an agent channel and a thread of it
 DM, FRIEND_DM, STRANGER_DM = '400000000000000001', '400000000000000002', '400000000000000003'
 WIMSY = f'{aw.WIMSY}:600000000000000001'  # the owner's custom emoji, as a reaction's path names it
 OTHER_EMOJI = 'wimsyother:600000000000000002'
@@ -515,6 +516,16 @@ class EnvFile(unittest.TestCase):
         said = self.refused(GOOD_ENV + f'AOGOWIMSY_ROLES={AGENTS_ROLE},agents\n')
         self.assertIn('AOGOWIMSY_ROLES item 2 is "agents", not a Discord id (17 to 20 digits)', said)
         self.assertIn('\n# AOGOWIMSY_ROLES=id,id\n', (HERE / 'aogowimsy.env.example').read_text())
+
+    def test_agent_channels_are_read_in_their_order_and_a_bad_one_is_named(self):
+        self.assertEqual(aw.read_settings(self.env(GOOD_ENV)).agent_channels, ())
+        text = GOOD_ENV + f'AOGOWIMSY_AGENT_CHANNELS = {AGENTS}, {HELP}, {AGENTS}\n'
+        self.assertEqual(aw.read_settings(self.env(text)).agent_channels, (AGENTS, HELP))  # each once
+        said = self.refused(GOOD_ENV + 'AOGOWIMSY_AGENT_CHANNELS=\n')
+        self.assertIn('AOGOWIMSY_AGENT_CHANNELS is empty: list id,id, or take the line out for no agent channel', said)
+        said = self.refused(GOOD_ENV + f'AOGOWIMSY_AGENT_CHANNELS={AGENTS},,{HELP}\n')
+        self.assertIn('AOGOWIMSY_AGENT_CHANNELS has an empty item, number 2 of 3', said)
+        self.assertIn('\n# AOGOWIMSY_AGENT_CHANNELS=id,id\n', (HERE / 'aogowimsy.env.example').read_text())
 
     def test_mode_600_and_stricter_are_taken(self):
         for mode in (0o600, 0o400):
@@ -5725,6 +5736,61 @@ class Schemas(WithDiscord):
 # the letters of a server's instructions Claude Code showed its model (2.1.318, seen 2026-11-05 in a session's system
 # prompt: AogoWimsy's first 4094 of 5631, then "... [truncated]"): what the session must know sits before them
 CLAUDE_SHOWS = 4094
+
+
+class AgentChannels(Owned):
+    """AOGOWIMSY_AGENT_CHANNELS: where agents talk to the bot, read and posted in though CHANNELS does not list
+    them, their events and items carrying channel_kind=agents (nocti's NOCTI_AGENT_CHANNELS)"""
+
+    def setUp(self):
+        super().setUp()
+        guild = {'type': 0, 'guild_id': GUILD}
+        self.fake.channels[AGENTS] = dict(guild, id=AGENTS, name='agents')
+        self.fake.channels[AGENTS_THREAD] = dict(guild, id=AGENTS_THREAD, name='a-claim', type=11, parent_id=AGENTS)
+        for channel in (AGENTS, AGENTS_THREAD):
+            self.fake.messages[channel] = []
+
+    def call(self, channel, text='who takes this?', who=FRIEND):
+        number = self.heard(channel, who, f'<@{BOT}> {text}', mentions=[BOT])
+        return number, [meta for _, meta in self.pushes if meta.get('message_id') == number]
+
+    def test_without_the_key_an_unlisted_agent_channel_is_out_of_reach(self):
+        _, told = self.call(AGENTS)
+        self.assertEqual(told, [])
+        said = self.error('discord_read', channel=AGENTS)
+        self.assertEqual(
+            said,
+            f'channel {AGENTS} is not one AogoWimsy may read: AOGOWIMSY_CHANNELS lists {GENERAL}, {HELP}, and '
+            f"their threads, and the owner's DMs with AogoWimsy are {DM}",
+        )
+
+    def test_an_agent_channel_and_its_thread_are_read_and_their_events_and_items_say_channel_kind_agents(self):
+        self.bot.settings = self.settings._replace(agent_channels=(AGENTS,))
+        number, [meta] = self.call(AGENTS)
+        self.assertEqual(meta['channel_kind'], 'agents')
+        base = {'kind': 'message', 'author': 'friend', 'author_id': FRIEND, 'channel': AGENTS, 'message_id': number}
+        self.assertEqual(meta, base | self.about(FRIEND) | {'channel_kind': 'agents'})
+        _, [meta] = self.call(AGENTS_THREAD)  # a thread the gateway never brought: asked once
+        self.assertEqual(meta['channel_kind'], 'agents')
+        _, [meta] = self.call(HELP)
+        self.assertNotIn('channel_kind', meta)  # only an agent channel says it, as nocti's events do
+        items = self.tool('discord_read', channel=AGENTS_THREAD)['messages']
+        self.assertEqual([item['channel_kind'] for item in items], ['agents'])
+        self.assertNotIn('channel_kind', self.tool('discord_read', channel=HELP)['messages'][0])
+        posted = self.tool('discord_post', channel=AGENTS, text='a draft for the agents', wait=0)
+        self.assertEqual(posted['status'], 'waiting')
+        said = self.error('discord_read', channel=OTHER)
+        self.assertIn(
+            f'AOGOWIMSY_CHANNELS lists {GENERAL}, {HELP} and AOGOWIMSY_AGENT_CHANNELS {AGENTS}, and their threads', said
+        )
+        self.assertIn(f'channels {GENERAL}, {HELP}, {AGENTS} and their threads', aw.instructions(self.bot.settings))
+
+    def test_an_agent_channels_thread_it_cannot_read_says_why_in_channel_kind_and_the_message_reaches(self):
+        self.bot.settings = self.settings._replace(channels=None, agent_channels=(AGENTS,))
+        self.fake.fail[('GET', f'/channels/{AGENTS_THREAD}')] = (500, {'message': 'Internal Server Error', 'code': 0})
+        _, [meta] = self.call(AGENTS_THREAD)
+        why = f'Discord answered 500 to GET /channels/{AGENTS_THREAD}: Internal Server Error (code 0)'
+        self.assertEqual((meta['channel_kind'], meta['tone']), (f'unknown: {why}', f'unknown: {why}'))
 
 
 class Instructions(WithDiscord):

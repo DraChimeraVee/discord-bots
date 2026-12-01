@@ -120,11 +120,12 @@ session. XujiWimsy has no command.
 
 Discord's REST API v10 (urllib) reads and posts; its gateway (a WebSocket of its own, ssl and socket) hears. It works
 in the channels <PREFIX>_CHANNELS lists and their threads, or in every one Discord lets it see when it lists none,
-and in the owner's DMs with it. A session's text gets out through the owner's check mark, or, for AogoWimsy with
-<PREFIX>_DIRECT 1, as a direct post its rules let: a reply to the owner's message or a trusted person's, REPLIES each
-(in DMs, the owner's alone), and the rest once an interval (pace), from Claude Code's status line (status_file:
-the newest statusline-<id>.json its Claude Code marked, so a /clear moves with it, else this session's, else
-the account's statusline.json; STATUS_FRESH at most):
+in the agent channels <PREFIX>_AGENT_CHANNELS lists and their threads, listed there or not (nocti's
+NOCTI_AGENT_CHANNELS), whose events carry channel_kind agents, and in the owner's DMs with it. A session's text gets
+out through the owner's check mark, or, for AogoWimsy with <PREFIX>_DIRECT 1, as a direct post its rules let: a reply
+to the owner's message or a trusted person's, REPLIES each (in DMs, the owner's alone), and the rest once an interval
+(pace), from Claude Code's status line (status_file: the newest statusline-<id>.json its Claude Code marked, so a
+/clear moves with it, else this session's, else the account's statusline.json; STATUS_FRESH at most):
 <PREFIX>_DIRECT_MINUTES doubled for the quota, the context and the agents high each, halved with quota to spare,
 within DIRECT_RANGE, none at QUOTA_STOP. A direct text passes the pre-harness's
 outbound rules and the bot's own token first; a refusal is an error naming the rule, and the session sends a draft.
@@ -227,6 +228,7 @@ class Identity(NamedTuple):
             *self.greet_keys,
             *self.direct_keys,
             self.key('ROLES'),
+            self.key('AGENT_CHANNELS'),
         )
 
     @property
@@ -603,6 +605,7 @@ class Settings(NamedTuple):
     direct: bool = True  # False: every post is a draft
     direct_minutes: int = DIRECT_MINUTES  # the interval's base
     roles: frozenset = frozenset()  # the roles whose mention is the bot's, besides the one Discord made for it
+    agent_channels: tuple = ()  # where agents talk to it, in the env file's order
 
 
 class Standing(NamedTuple):
@@ -728,6 +731,9 @@ def read_settings(path, identity=AOGO):
         )
     if values.get(roles_key) == '':
         raise Refused(f"{path}: {roles_key} is empty: list id,id, or take the line out for the bot's own role alone")
+    agents_key = identity.key('AGENT_CHANNELS')
+    if values.get(agents_key) == '':
+        raise Refused(f'{path}: {agents_key} is empty: list id,id, or take the line out for no agent channel')
     token = values[token_key]
     for place, letter in enumerate(token, 1):
         if not TOKEN_LETTER.fullmatch(letter):
@@ -752,7 +758,8 @@ def read_settings(path, identity=AOGO):
         if minutes_key in values:
             minutes = whole_text(path, minutes_key, values[minutes_key], *DIRECT_RANGE)
     roles = id_list(path, roles_key, values[roles_key]) if roles_key in values else frozenset()
-    return Settings(token, owner, users, channels, identity, *limits, direct, minutes, roles)
+    agents = id_items(path, agents_key, values[agents_key]) if agents_key in values else ()
+    return Settings(token, owner, users, channels, identity, *limits, direct, minutes, roles, agents)
 
 
 def whole_text(path, key, value, low, high):
@@ -762,14 +769,19 @@ def whole_text(path, key, value, low, high):
     return int(value)
 
 
-def id_list(path, key, value):
-    """the ids of an id,id value, or Refused naming the item that is not one"""
+def id_items(path, key, value):
+    """the ids of an id,id value in their order, each once, or Refused naming the item that is not one"""
     items = [item.strip() for item in value.split(',')]
     for place, item in enumerate(items, 1):
         if not item:
             raise Refused(f'{path}: {key} has an empty item, number {place} of {len(items)}: write id,id')
         snowflake(item, f'{path}: {key} item {place}')
-    return frozenset(items)
+    return tuple(dict.fromkeys(items))
+
+
+def id_list(path, key, value):
+    """the ids of an id,id value, or Refused naming the item that is not one"""
+    return frozenset(id_items(path, key, value))
 
 
 class Rule(NamedTuple):
@@ -1030,10 +1042,10 @@ def by_id(ids):
 
 
 def scope(settings):
-    """where the bot reads and posts, in words"""
+    """where the bot reads and posts, in words: the agent channels too, which CHANNELS need not list"""
     if settings.channels is None:
         return f'every channel and thread Discord lets it see ({settings.identity.key("CHANNELS")} lists none)'
-    return f'channels {by_id(settings.channels)} and their threads'
+    return f'channels {by_id(settings.channels | set(settings.agent_channels))} and their threads'
 
 
 def reactions_text(identity):
@@ -1158,10 +1170,14 @@ def instructions(settings):
             f"/{command} reach you; another's when his :{wimsy}: is on it, or his or a trusted person's reply to it "
             f'mentions {me}. '
             if command and not settings.identity.claude
+            else f'Of what it reads, its own and whom the next sentence names reach you; the others are counted, but '
+            f'for one let through: addressed to {me} (a mention of it or of a role it answers to, or a reply to one of '
+            f"its messages) with the owner's :{wimsy}: reaction, or any he or a trusted person replied to mentioning "
+            f'{me}. '
+            if command
             else f"Of what it reads, only the owner's messages, those of {users}{allowed} and its own reach you; the "
             f'others are counted, but for one let through: addressed to {me} (a mention, or a reply to one of its '
-            f"messages) with the owner's :{wimsy}: reaction, or any he or "
-            f'{"a trusted person" if command else "a listed user"} replied to mentioning {me}. '
+            f"messages) with the owner's :{wimsy}: reaction, or any he or a listed user replied to mentioning {me}. "
         )
         # the greeting after the command: Claude Code (2.1.318) shows its model the first 4094 letters of these, and
         # the session is told nothing of a greeting
@@ -1230,7 +1246,8 @@ def cut_by_grok(settings, text):
     size, identity = len(text.encode()), settings.identity
     if identity.claude or size <= GROK_SHOWS:
         return None
-    ids = sum(len(each) + 2 for each in settings.users | (settings.channels or frozenset()))
+    listed = settings.channels | set(settings.agent_channels) if settings.channels is not None else frozenset()
+    ids = sum(len(each) + 2 for each in settings.users | listed)
     shows = (
         f'Grok Build shows its model the first {GROK_SHOWS}'
         if identity.client == 'Grok Build'
@@ -2849,14 +2866,18 @@ class Wimsy:
         return True
 
     def where(self, channel, reading):
-        """the channel the bot may post in, or read: listed, a thread of a listed one, any Discord lets it see when
-        none is listed, or (reading) the owner's DMs; else Refused naming it and those it may"""
-        listed = self.settings.channels
-        if listed is None or channel in listed:
+        """the channel the bot may post in, or read: listed, an agent channel, a thread of either, any Discord lets it
+        see when none is listed, or (reading) the owner's DMs; else Refused naming it and those it may"""
+        listed, agents = self.settings.channels, self.settings.agent_channels
+        if listed is None or channel in listed or channel in agents:
             return self.discord('GET', f'/channels/{channel}')  # Discord's 403 or 404 names it
         if reading and channel == self.dm():
             return {'id': channel, 'type': DM}
-        may = f'{self.settings.identity.key("CHANNELS")} lists {by_id(listed)}, and their threads'
+        identity = self.settings.identity
+        may = f'{identity.key("CHANNELS")} lists {by_id(listed)}'
+        if agents:
+            may += f' and {identity.key("AGENT_CHANNELS")} {by_id(agents)}'
+        may += ', and their threads'
         if reading:
             may += f", and the owner's DMs with {self.title} are {self.dm()}"
         verb = 'read' if reading else 'post in'
@@ -2864,7 +2885,7 @@ class Wimsy:
             found = self.discord('GET', f'/channels/{channel}')
         except DiscordError as error:
             raise Refused(f'channel {channel} is not one {self.title} may {verb}: {may}; and {error}') from None
-        if found.get('type') in THREADS and found.get('parent_id') in listed:
+        if found.get('type') in THREADS and (found.get('parent_id') in listed or found.get('parent_id') in agents):
             return found
         raise Refused(f'channel {channel} is not one {self.title} may {verb}: {may}')
 
@@ -3163,8 +3184,8 @@ class Wimsy:
     def about(self, message, kind, now=None, pace=None, where=None):
         """what a message's event and its discord_read item say of its author and of how to answer it, so the session
         needs no rule in its head: trust, and reply; but for the owner, weight and heard (a trusted or allowed
-        person's), ice, and its channel's tone; {} for a bot with no command, and for its own. where: its channel as
-        Discord gives it (a message read through REST names no server)"""
+        person's), ice, its channel's tone, and channel_kind agents in an agent channel; {} for a bot with no command,
+        and for its own. where: its channel as Discord gives it (a message read through REST names no server)"""
         author = message['author']['id']
         if self.store is None or author == self.known.get('me'):
             return {}
@@ -3192,6 +3213,11 @@ class Wimsy:
             said['heard'] = f'{self.hour_of(author, now)} of {WEIGHTS[standing.weight]} this hour'
         said['tone'] = self.tone_of(where, message)
         try:
+            if self.in_agents(where):
+                said['channel_kind'] = 'agents'  # nocti's word: the session talks with agents there
+        except (Refused, OSError, DiscordError) as error:
+            said['channel_kind'] = f'unknown: {error}'
+        try:
             said['reply'] = self.reply_words(self.way(where, message, now, pace), now)
         except (Refused, OSError) as error:  # the mode's or the queue's file: the message reaches the session still
             said['reply'] = f'unknown: {error}'
@@ -3200,7 +3226,7 @@ class Wimsy:
             said['ice'] = ice + (f', iced until {utc(standing.ice["until"])}' if standing.ice else '')
         return said
 
-    def channel_kind(self, where):
+    def channel_type(self, where):
         """a channel's type and parent: as Discord gave it (where), from the gateway's channels, or asked once"""
         if where.get('type') is not None:
             return where['type'], where.get('parent_id')
@@ -3209,11 +3235,22 @@ class Wimsy:
             self.kinds[where['id']] = (found.get('type'), found.get('parent_id'))
         return self.kinds[where['id']]
 
+    def in_agents(self, where):
+        """whether a channel (as Discord gave it, or its id alone) is one of AGENT_CHANNELS or a thread of one: where
+        agents talk to the bot (DraVee, 2026-12-01: "dedicated chat setting for this type of communication")"""
+        agents = self.settings.agent_channels
+        if not agents or where.get('type') in (DM, GROUP_DM):
+            return False
+        if where['id'] in agents:
+            return True
+        kind, parent = self.channel_type(where)
+        return kind in THREADS and parent in agents
+
     def channel_tone(self, tones, where):
         """a channel's tone in tones: its own, a thread's channel's, else serious (a DM's: the command sets none)"""
         if where['id'] in tones:
             return tones[where['id']]
-        kind, parent = self.channel_kind(where)
+        kind, parent = self.channel_type(where)
         return tones.get(parent, 'serious') if kind in THREADS else 'serious'
 
     def tone_of(self, where, message):
@@ -5340,11 +5377,11 @@ class Ear:
             self.reaction(data)
 
     def in_scope(self, channel):
-        listed = self.tools.settings.channels
-        if listed is None or channel in listed:
+        listed, agents = self.tools.settings.channels, self.tools.settings.agent_channels
+        if listed is None or channel in listed or channel in agents:
             return True
-        kind, parent = self.tools.channel_kind({'id': channel})
-        return kind in THREADS and parent in listed
+        kind, parent = self.tools.channel_type({'id': channel})
+        return kind in THREADS and (parent in listed or parent in agents)
 
     def message(self, message):
         me, author = self.tools.me(), message['author']['id']
