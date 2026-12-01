@@ -1,6 +1,6 @@
 name: Tests
 
-# AogoWimsy's, XujiWimsy's and GenaWimsy's tests, on each pull request and each push to main
+# AogoWimsy's, XujiWimsy's, GenaWimsy's and wimsylocal's tests, on each pull request and each push to main
 on:
   push:
     branches: [main]
@@ -19,3 +19,4 @@ jobs:
       - run: python3 xuji/test_xujiwimsy.py
       - run: python3 gena/test_genawimsy.py
       - run: python3 aogo/test_aogowimsy.py
+      - run: bash local/test.sh
