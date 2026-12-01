@@ -150,7 +150,7 @@ class Handshake(WithGena):
             self.assertNotIn(other, text.lower())
         self.assertIn('GENAWIMSY_DIRECT_MINUTES (30 by default), fixed, as its client reports no quota', text)
         tools = {tool['name']: tool for tool in gena}
-        plain = [aw.EYES, aw.YES, aw.THUMBS, aw.NO]
+        plain = [aw.EYES, aw.YES, aw.THUMBS, aw.NO, aw.HOURGLASS, aw.QUESTION]
         self.assertEqual(tools['discord_react']['inputSchema']['properties']['emoji']['enum'], plain)  # no drawings
         self.assertEqual(tools['discord_quick']['inputSchema']['properties']['emoji']['enum'], plain)
         self.assertNotIn('discord_cancel', tools)

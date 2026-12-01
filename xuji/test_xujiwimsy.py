@@ -190,6 +190,11 @@ class Handshake(WithXuji):
         self.assertNotIn('aogo', text.lower())  # the owner's emoji too is hers, :wimsyxuji:
         self.assertIn('XUJIWIMSY_CHANNELS lists', text)
         reacting = ('discord_react', 'discord_unreact', 'discord_quick')  # its own emojis: Reactions below
+        # its upload: Aogo's but the drawings Xuji has not, working and unclear
+        upload = json.loads(json.dumps(next(tool for tool in aogo if tool['name'] == 'discord_emoji_upload')))
+        upload['description'] = upload['description'].replace(', wimsyaogo_working, wimsyaogo_unclear', '')
+        names = upload['inputSchema']['properties']['name']
+        names['enum'] = names['enum'][:4]
         # its command's tools (the allows, the ice) and its drawings' upload are Aogo's under /xuji and its own names
         aogos = ('discord_cancel',)  # the queue and the held posts are the owner's modes, AogoWimsy's alone
         as_aogo = json.loads(
@@ -214,7 +219,12 @@ class Handshake(WithXuji):
         reads['description'] = reads['description'].replace(mentioned, '')
         self.assertEqual(
             [tool for tool in as_aogo if tool['name'] not in reacting],
-            [drafts] + [tool for tool in [aogo[1], reads, *aogo[3:]] if tool['name'] not in (*reacting, *aogos)],
+            [drafts]
+            + [
+                upload if tool['name'] == 'discord_emoji_upload' else tool
+                for tool in [aogo[1], reads, *aogo[3:]]
+                if tool['name'] not in (*reacting, *aogos)
+            ],
         )
         self.assertIn('XUJIWIMSY_DIRECT_MINUTES (30 by default), fixed, as its client reports no quota', mine)
         self.assertNotIn('doubled for the quota', mine)
@@ -317,7 +327,7 @@ class Reactions(WithXuji):
     def test_it_reacts_with_its_drawn_emojis_and_their_unicode_ones(self):
         drawn = [f':{name}:' for name in aw.XUJI.drawn]
         self.assertEqual(drawn, [':wimsyxuji_eyes:', ':wimsyxuji_done:', ':wimsyxuji_thumbsup:', ':wimsyxuji_no:'])
-        plain = [aw.EYES, aw.YES, aw.THUMBS, aw.NO]
+        plain = [aw.EYES, aw.YES, aw.THUMBS, aw.NO, aw.HOURGLASS, aw.QUESTION]  # working and unclear undrawn
         tools = {tool['name']: tool for tool in aw.tool_list(aw.XUJI)}
         for name in ('discord_react', 'discord_unreact'):
             self.assertEqual(tools[name]['inputSchema']['properties']['emoji']['enum'], [*drawn, *plain, ':wimsyxuji:'])
