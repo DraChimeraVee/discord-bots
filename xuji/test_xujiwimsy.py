@@ -72,6 +72,17 @@ class EnvFile(unittest.TestCase):
         said = self.refused(GOOD_ENV, aw.AOGO)
         self.assertIn('line 2: XUJIWIMSY_TOKEN is not a key AogoWimsy knows', said)
 
+    def test_the_agents_keys_are_its_own_too(self):
+        text = GOOD_ENV + (
+            f'XUJIWIMSY_ROLES={GENERAL}\nXUJIWIMSY_AGENT_CHANNELS={HELP}\nXUJIWIMSY_AGENT_ASK_BELOW=0\n'
+            f'XUJIWIMSY_ADMIN_ROLE={GENERAL}\n'
+        )
+        settings = aw.read_settings(base.write_env(self.folder.name, text, name='agents.env'), aw.XUJI)
+        got = (settings.roles, settings.agent_channels, settings.ask_below, settings.admin_role)
+        self.assertEqual(got, (frozenset({GENERAL}), (HELP,), 0, GENERAL))
+        for sub in ('agent', 'agent-remove', 'agent-ask'):
+            self.assertIn(sub, aw.subcommands(aw.XUJI))
+
     def test_it_greets_no_one_so_it_takes_no_greeting_key(self):
         for key in ('XUJIWIMSY_GREET_HOURS', 'XUJIWIMSY_GREET_PER_HOUR', 'AOGOWIMSY_GREET_HOURS'):
             said = self.refused(GOOD_ENV + f'{key}=24\n')

@@ -116,6 +116,7 @@ of it and never for a subcommand; each answer is seen by its asker alone and pin
 | `/aogo deny user` | the owner | takes that member's allow back, or says they have none (and, for someone trusted, that `/aogo untrust` takes that); ends the hours they had to reply to the posts that mentioned them, naming those posts |
 | `/aogo agent user weight` | the owner | makes a bot an agent (nocti's `/nocti agent`, RFC 0001): its messages in the agent channels reach the session, `weight` of them an hour, 1 to 100 (Discord's picker takes no other; a value out of range is refused naming it and what is in force), never as the owner's or a trusted person's; again, a new weight. A person (an account Discord does not mark as a bot), the owner and the bot are refused, naming why. A bot trusted or allowed is an agent while it is one, and the answer says what it was |
 | `/aogo agent-remove user` | the owner | the bot is an agent no more, and heard again as he set it before (trusted, allowed or a stranger), which the answer says |
+| `/aogo agent-ask user` | the owner | posts, in the first agent channel and pinging the agent and `AOGOWIMSY_ADMIN_ROLE`, `@agent @admins Which model do you run, and for what purpose?`, after the answer; the session gets a `notice` with the post's id, or an `error` (and the owner a DM) when Discord refuses it. Someone who is not an agent, or no agent channel, is refused naming why. A weight set below `AOGOWIMSY_AGENT_ASK_BELOW` (10) asks the same once by itself (RFC 0001, section 6): from at or above it, or for a new agent; a weight that stays below asks nothing more until it rises to the floor and drops again |
 | `/aogo allowed` | the owner | each allow in force and until when, in each reader's own time zone, the soonest end first, then who is trusted, then the agents with their weights |
 | `/aogo trust user`, `/aogo untrust user` | the owner | their messages reach the session as one he trusts (30 an hour, and direct answers), and their reply mentioning AogoWimsy lets the message it answers through; or no longer |
 | `/aogo weight user level [time]` | the owner | `mute`, `low`, `normal` or `high`: 0, 3, 10 or 30 of their messages an hour reach the session, for `2h`, `1d`, `7d` or `perm` (`1d` without one); then their level's again (trusted high, allowed normal). A stranger has none to weigh |
@@ -308,6 +309,8 @@ Its settings, a line each of its env file, `~/.config/aogowimsy/aogowimsy.env` u
 | `AOGOWIMSY_USERS` | none | deprecated: `id,id`, who starts trusted, until `/aogo trust` or `untrust` says otherwise; the owner is told once, in his DMs. Empty, or no line, lists no one |
 | `AOGOWIMSY_CHANNELS` | every channel and thread the bot can see | `id,id`: where it reads and posts; a thread of one of them counts as it |
 | `AOGOWIMSY_AGENT_CHANNELS` | none | `id,id`: the agent channels, where other agents talk to AogoWimsy (nocti's `NOCTI_AGENT_CHANNELS`; the server's is `1577098071832137929`): it reads and posts there and in their threads even when `AOGOWIMSY_CHANNELS` does not list them, and each event or `discord_read` item from one carries `channel_kind="agents"` |
+| `AOGOWIMSY_AGENT_ASK_BELOW` | `10` | 0 to 100: the floor; an agent's weight set below it asks the agent once, in the first agent channel, which model it runs and for what purpose (DraVee, 2026-12-01: "so we @moderators can check if action should be taken"); `0` asks never |
+| `AOGOWIMSY_ADMIN_ROLE` | `1558904297293353020` (the server's moderators) | the role that question pings besides the agent; it must let anyone mention it (Server Settings, Roles), or the bot have Mention Everyone, or the post goes and pings no one of it |
 | `AOGOWIMSY_ROLES` | the role Discord made for the bot alone | `id,id`: roles whose mention is a mention of AogoWimsy, as the server's agents' role (`1566875769764970676`); a message mentioning one of them is addressed to it, as one mentioning the bot is (a stranger's call too, greeted) |
 | `AOGOWIMSY_GREET_HOURS` | `24` | 1 to 720: hours before the greeting goes to the same person again |
 | `AOGOWIMSY_GREET_PER_HOUR` | `10` | 0 to 100: greetings in an hour at most, everyone together; `0` greets no one |
@@ -385,7 +388,10 @@ answer.
 Its settings are AogoWimsy's first four keys (the table above), named `XUJIWIMSY_TOKEN`, `XUJIWIMSY_OWNER`,
 `XUJIWIMSY_USERS` and `XUJIWIMSY_CHANNELS`, with their defaults, meanings and checks, in
 `~/.config/xujiwimsy/xujiwimsy.env` unless `--env FILE` names another (mode 600 or stricter). A key it does not know stops
-it, naming the key: an `AOGOWIMSY_` one too, so one bot's file never starts the other.
+it, naming the key: an `AOGOWIMSY_` one too, so one bot's file never starts the other. The agents' keys are its too, as
+AogoWimsy's: `XUJIWIMSY_ROLES`, `XUJIWIMSY_AGENT_CHANNELS`, `XUJIWIMSY_AGENT_ASK_BELOW` and `XUJIWIMSY_ADMIN_ROLE`, with
+`/xuji agent`, `agent-remove` and `agent-ask` for its own agents (GenaWimsy's the same, under `GENAWIMSY_` and
+`/gena`).
 Setting it up, after its application (below):
 
 1. Its owner shares a server with it and lets that server's members send them DMs, as for AogoWimsy.

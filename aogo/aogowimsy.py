@@ -102,25 +102,27 @@ both; once their time runs out their answer counts no more, which their copy say
 once, the owner's silent; the copy goes first, so one their DMs refuse leaves the post held and no draft. They get
 nothing else: no trust, no command. AogoWimsy alone: XujiWimsy has neither.
 
-Who reaches AogoWimsy's session, and how much (Standing): the owner always; the people he trusts (<PREFIX>_USERS
-lists who starts trusted, a key deprecated, said to the owner once) 30 messages an hour, those he allowed 10, unless
-he set another WEIGHTS for a time; a bot he made an agent (/aogo agent, nocti's and RFC 0001's level for bot accounts)
-its own weight of AGENT_WEIGHTS, in the agent channels alone, never as the owner nor as one trusted, and an id on the
+Who reaches AogoWimsy's session, and how much (Standing): the owner always; the people he trusts (<PREFIX>_USERS lists
+who starts trusted, a key deprecated, said to the owner once) 30 messages an hour, those he allowed 10, unless he set
+another WEIGHTS for a time; a bot he made an agent (/aogo agent, nocti's and RFC 0001's level for bot accounts) its
+own weight of AGENT_WEIGHTS, in the agent channels alone, never as the owner nor as one trusted, and an id on the
 agent list Discord does not mark as a bot not at all; past it, or while iced, a message is only counted. A bot that is
 none of these is dropped: no greeting, no mentioned reply, no DM named. What became of a message is decided once under
-the state's lock (Intake), whichever server hears it first. The pre-harness (PREHARNESS, a file of
-rules each run on its own examples at start) checks what comes in: a rejection (invisible letters, a language other
-than English) never reaches the session, which is told who and the rule, and the server answers it with the rule's
-fixed line, the invisible letters icing their author; a caution reaches it with the rule and why. Each event, and each
-discord_read and discord_wait item, says its author's standing and how an answer may go (about), so the session
-needs no rule in its head, and its channel's tone (TONES, or the owner's /aogo tone; a thread its channel's): a hint
-of how much work an answer is worth there, playful or serious, and serious for a playful channel's message that opens
-with the trigger SERIOUS. discord_freeze, or a rule, ices a person: ICE_LINES's line pinging the owner (and for a
-secret or abuse the server's admin role, /aogo admins), their messages only counted for ICE_FIRST, or ICE_AGAIN when
-iced within STRIKES_FOR; never the owner nor a trusted person. XujiWimsy does the same under /xuji.
-Every server of the bot hears a use of it: the first to take the state's lock answers it, at once (Discord takes an
-answer for 3 s, so a use is answered in a thread of its own, ahead of the gateway's queue), and every one tells its
-session. XujiWimsy has no command.
+the state's lock (Intake), whichever server hears it first. A weight the owner sets below <PREFIX>_AGENT_ASK_BELOW,
+from at or above it or for a new agent, makes the server ask the agent once, in the first agent channel and pinging
+<PREFIX>_ADMIN_ROLE, which model runs it and for what purpose (AGENT_QUESTION); /aogo agent-ask asks it at any time.
+The pre-harness (PREHARNESS, a file of rules each run on its own examples at start) checks what comes in: a rejection
+(invisible letters, a language other than English) never reaches the session, which is told who and the rule, and the
+server answers it with the rule's fixed line, the invisible letters icing their author; a caution reaches it with the
+rule and why. Each event, and each discord_read and discord_wait item, says its author's standing and how an answer
+may go (about), so the session needs no rule in its head, and its channel's tone (TONES, or the owner's /aogo tone; a
+thread its channel's): a hint of how much work an answer is worth there, playful or serious, and serious for a playful
+channel's message that opens with the trigger SERIOUS. discord_freeze, or a rule, ices a person: ICE_LINES's line
+pinging the owner (and for a secret or abuse the server's admin role, /aogo admins), their messages only counted for
+ICE_FIRST, or ICE_AGAIN when iced within STRIKES_FOR; never the owner nor a trusted person. XujiWimsy does the same
+under /xuji. Every server of the bot hears a use of it: the first to take the state's lock answers it, at once
+(Discord takes an answer for 3 s, so a use is answered in a thread of its own, ahead of the gateway's queue), and
+every one tells its session. XujiWimsy has no command.
 
 Discord's REST API v10 (urllib) reads and posts; its gateway (a WebSocket of its own, ssl and socket) hears. It works
 in the channels <PREFIX>_CHANNELS lists and their threads, or in every one Discord lets it see when it lists none,
@@ -234,6 +236,8 @@ class Identity(NamedTuple):
             *self.direct_keys,
             self.key('ROLES'),
             self.key('AGENT_CHANNELS'),
+            self.key('AGENT_ASK_BELOW'),
+            self.key('ADMIN_ROLE'),
         )
 
     @property
@@ -297,6 +301,8 @@ HELP_OWNER = (
     '/{command} agent user weight: a bot heard as an agent in the agent channels alone, weight 1 to 100 of its '
     'messages an hour\n'
     '/{command} agent-remove user: it is an agent no more, and heard as before\n'
+    '/{command} agent-ask user: I ask an agent in the first agent channel which model it runs and for what purpose, '
+    'pinging the admins; a weight set below the floor asks it once by itself\n'
     '/{command} allowed: who is allowed and until when, who is trusted, and the agents with their weights\n'
     '/{command} trust user: they reach the session as one you trust, 30 messages an hour, and their reply mentioning '
     'me lets the message it answers through\n'
@@ -324,6 +330,7 @@ SUBCOMMANDS = (
     'deny',
     'agent',
     'agent-remove',
+    'agent-ask',
     'allowed',
     'trust',
     'untrust',
@@ -381,6 +388,15 @@ LEVEL_WEIGHTS = {'trusted': 'high', 'allowed': 'normal'}  # each level's weight 
 # account the owner names with /aogo agent, heard in the agent channels alone, its own weight of messages an hour
 # within AGENT_WEIGHTS, as nocti's /nocti agent and RFC 0001 (scarletnx/agent-tools) have it
 AGENT_WEIGHTS = (1, 100)
+# The floor (DraVee, 2026-12-01: "if the weight drops below a threshold for some reason, add an option to ask the agent
+# what's the model running and with what purpose, so we @moderators can check if action should be taken"; RFC 0001's
+# section 6, as nocti asks it): a weight the owner sets below AGENT_ASK_BELOW, from at or above it or for a new agent,
+# makes the bot post AGENT_QUESTION once in the first agent channel, mentioning the agent and ADMIN_ROLE, the server's
+# moderators; 0 asks never. /aogo agent-ask asks it at any time
+AGENT_ASK_BELOW = 10
+AGENT_ASK_RANGE = (0, 100)
+ADMIN_ROLE = '1558904297293353020'
+AGENT_QUESTION = 'Which model do you run, and for what purpose?'
 # The tones (DraVee, 2026-11-06: "Quando eu mandar mensagem no general, geralmente vai ser em tom de brincadeira ...
 # logicamente vai ter hrs que estaria falando serio no canal mas ai um colocaria uma palavra de trigger"; "seria
 # digamos assim menos tokens gastos vc sabendo onde e brincadeira e onde e mais focado"): a hint about a channel each
@@ -635,6 +651,8 @@ class Settings(NamedTuple):
     direct_minutes: int = DIRECT_MINUTES  # the interval's base
     roles: frozenset = frozenset()  # the roles whose mention is the bot's, besides the one Discord made for it
     agent_channels: tuple = ()  # where agents talk to it, in the env file's order
+    ask_below: int = AGENT_ASK_BELOW  # an agent's weight set below it asks the agent which model runs it; 0: never
+    admin_role: str = ADMIN_ROLE  # whom that question pings besides the agent
 
 
 class Standing(NamedTuple):
@@ -797,7 +815,10 @@ def read_settings(path, identity=AOGO):
             minutes = whole_text(path, minutes_key, values[minutes_key], *DIRECT_RANGE)
     roles = id_list(path, roles_key, values[roles_key]) if roles_key in values else frozenset()
     agents = id_items(path, agents_key, values[agents_key]) if agents_key in values else ()
-    return Settings(token, owner, users, channels, identity, *limits, direct, minutes, roles, agents)
+    below_key, admin_key = identity.key('AGENT_ASK_BELOW'), identity.key('ADMIN_ROLE')
+    below = whole_text(path, below_key, values[below_key], *AGENT_ASK_RANGE) if below_key in values else AGENT_ASK_BELOW
+    admin = snowflake(values[admin_key], f'{path}: {admin_key}') if admin_key in values else ADMIN_ROLE
+    return Settings(token, owner, users, channels, identity, *limits, direct, minutes, roles, agents, below, admin)
 
 
 def whole_text(path, key, value, low, high):
@@ -2286,6 +2307,14 @@ def command_list(identity):
                     'type': SUB_COMMAND,
                     'name': 'agent-remove',
                     'description': 'DraVee only: a bot is an agent no more',
+                    'options': [user('The agent')],
+                },
+                {
+                    'type': SUB_COMMAND,
+                    'name': 'agent-ask',
+                    'description': (
+                        'DraVee only: ask an agent which model runs it and for what purpose, pinging the admins'
+                    ),
                     'options': [user('The agent')],
                 },
                 {
@@ -4253,9 +4282,10 @@ class Wimsy:
                 return {'sub': sub, 'text': None, 'notice': done[2]}
             text, notice, *rest = self.use(event, now)
             self.store.save('interactions', kept + [[now, number, notice]])
-        # rest: what goes after the answer, by this server alone: a DM to the owner, and whether the held posts go
-        dm, release = (rest + [None, False])[:2]
-        return {'sub': sub, 'text': text, 'notice': notice, 'dm': dm, 'release': release}
+        # rest: what goes after the answer, by this server alone: a DM to the owner, whether the held posts go, and
+        # the question to an agent (ask_agent)
+        dm, release, ask = (rest + [None, False, None])[:3]
+        return {'sub': sub, 'text': text, 'notice': notice, 'dm': dm, 'release': release, 'ask': ask}
 
     def use(self, event, now):
         """under the state's lock: the answer to a use of the command and the notice for the session (None for
@@ -4302,6 +4332,8 @@ class Wimsy:
             return self.agent(event, target, name, values.get('weight'), agents, now)
         if sub == 'agent-remove':
             return self.agent_remove(target, name, agents, now)
+        if sub == 'agent-ask':
+            return self.agent_ask(target, agent)
         if sub == 'allow':
             return self.allow(target, name, values.get('time'), now)
         if sub == 'deny':
@@ -4344,13 +4376,50 @@ class Wimsy:
         elif prior.level in ('trusted', 'allowed'):
             answer += f' It was {prior.level}; /{command} agent-remove makes it {prior.level} again.'
             text += f' It was {prior.level}.'
+        key, floor, ask = self.settings.identity.key('AGENT_CHANNELS'), self.settings.ask_below, None
         if not self.settings.agent_channels:
-            nowhere = (
-                f' {self.settings.identity.key("AGENT_CHANNELS")} lists none: none of its messages reach the session.'
-            )
+            nowhere = f' {key} lists none: none of its messages reach the session'
+            nowhere += f', and no question goes for its weight below {floor}.' if value < floor else '.'
             answer, text = answer + nowhere, text + nowhere.replace('the session', 'you')
+        elif value < floor and (before is None or before['weight'] >= floor):  # a drop: asked once, as nocti's
+            channel, role = self.settings.agent_channels[0], self.settings.admin_role
+            answer += (
+                f' It is below the floor of {floor}: I ask it now in <#{channel}> which model it runs and for what '
+                f'purpose, pinging <@&{role}>.'
+            )
+            text += (
+                f' It is below the floor of {floor}: {self.title} asks it now in channel {channel} which model it runs '
+                f'and for what purpose, pinging role {role}.'
+            )
+            ask = {'agent': target, 'name': name, 'weight': value, 'floor': floor}
+        elif value < floor:
+            answer += f' It stays below the floor of {floor}, so no question goes again; /{command} agent-ask asks it.'
         meta = {'kind': 'notice', 'user': name, 'user_id': target, 'trust': 'agent', 'weight': str(value)}
-        return answer, {'text': text, 'meta': meta}
+        return answer, {'text': text, 'meta': meta}, None, False, ask
+
+    def agent_ask(self, target, agent):
+        """the owner's question to an agent, which model runs it and for what purpose, posted after the answer
+        (ask_agent): an agent alone, and only where there is an agent channel"""
+        settings = self.settings
+        command, key = settings.identity.command, settings.identity.key('AGENT_CHANNELS')
+        if agent is None:
+            return f'<@{target}> is not an agent: /{command} agent makes a bot one first.', None
+        if not settings.agent_channels:
+            return f'{key} lists none: there is no agent channel to ask <@{target}> in.', None
+        channel, role = settings.agent_channels[0], settings.admin_role
+        answer = f'I ask <@{target}> now in <#{channel}> which model it runs and for what purpose, pinging <@&{role}>.'
+        ask = {'agent': target, 'name': agent['name'], 'weight': agent['weight'], 'floor': None}
+        return answer, None, None, False, ask
+
+    def ask_agent(self, ask):
+        """the question to an agent in the first agent channel, the server's fixed line pinging the agent and the
+        admin role alone (RFC 0001's section 6): the id posted"""
+        channel, role, agent = self.settings.agent_channels[0], self.settings.admin_role, ask['agent']
+        body = {
+            'content': f'<@{agent}> <@&{role}> {AGENT_QUESTION}',
+            'allowed_mentions': {'parse': [], 'users': [agent], 'roles': [role], 'replied_user': False},
+        }
+        return self.discord('POST', f'/channels/{channel}/messages', body)['id']
 
     def agent_remove(self, target, name, agents, now):
         """under the state's lock: an agent the owner takes off the list, heard again as he set it before"""
@@ -5831,6 +5900,39 @@ class Ear:
             self.told('notice')
         if got.get('release'):  # the owner is home: after the answer and its notice, what was held goes to him
             self.look('held', lambda now: self.release())
+        if got.get('ask'):  # after the answer, which Discord takes for 3 s: the change it follows is made either way
+            self.asked(got['ask'])
+
+    def asked(self, ask):
+        """the question to an agent posted, and the session told: a notice with the post's id, or an error that the
+        owner gets in his DMs too"""
+        tools = self.tools
+        channel, role = tools.settings.agent_channels[0], tools.settings.admin_role
+        who = f'the agent {ask["name"]} ({ask["agent"]})'
+        if ask['floor'] is not None:
+            who += f', whose weight fell to {ask["weight"]} an hour, below {ask["floor"]},'
+        meta = {'user': ask['name'], 'user_id': ask['agent'], 'channel': channel, 'weight': str(ask['weight'])}
+        try:
+            posted = tools.ask_agent(ask)
+        except DiscordError as error:
+            said = (
+                f'{self.title} could not ask {who} in channel {channel} which model it runs and for what purpose: '
+                f'{error}'
+            )
+            log(f'agents: the question to an agent did not go in channel {channel}: {error}')
+            self.push(said, dict(meta, kind='error'))
+            try:
+                tools.to_owner(said)
+            except DiscordError as again:
+                log(f'agents: the owner could not be told the question did not go: {again}')
+            return
+        log(f'agents: asked an agent in channel {channel}: message {posted}')
+        self.push(
+            f'{self.title} asked {who} in channel {channel} which model it runs and for what purpose, pinging role '
+            f'{role} (message {posted}); its answer reaches you as its other messages do.',
+            dict(meta, kind='notice', message_id=posted),
+        )
+        self.told('notice')
 
     def reaction(self, event):
         # the owner's emoji that lets a stranger's message through to this bot

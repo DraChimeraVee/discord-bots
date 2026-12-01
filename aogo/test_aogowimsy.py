@@ -528,6 +528,24 @@ class EnvFile(unittest.TestCase):
         self.assertIn('AOGOWIMSY_AGENT_CHANNELS has an empty item, number 2 of 3', said)
         self.assertIn('\n# AOGOWIMSY_AGENT_CHANNELS=id,id\n', (HERE / 'aogowimsy.env.example').read_text())
 
+    def test_the_agents_floor_and_the_admin_role_are_read_checked_and_named(self):
+        settings = aw.read_settings(self.env(GOOD_ENV))
+        self.assertEqual((settings.ask_below, settings.admin_role), (10, '1558904297293353020'))
+        text = GOOD_ENV + f'AOGOWIMSY_AGENT_ASK_BELOW = 0\nAOGOWIMSY_ADMIN_ROLE={HELPERS_ROLE}\n'
+        settings = aw.read_settings(self.env(text))
+        self.assertEqual((settings.ask_below, settings.admin_role), (0, HELPERS_ROLE))
+        for line, said in (
+            ('AOGOWIMSY_AGENT_ASK_BELOW=101', 'AOGOWIMSY_AGENT_ASK_BELOW is "101", not a whole number from 0 to 100'),
+            ('AOGOWIMSY_AGENT_ASK_BELOW=-1', 'AOGOWIMSY_AGENT_ASK_BELOW is "-1", not a whole number from 0 to 100'),
+            ('AOGOWIMSY_AGENT_ASK_BELOW=', 'AOGOWIMSY_AGENT_ASK_BELOW is "", not a whole number from 0 to 100'),
+            ('AOGOWIMSY_ADMIN_ROLE=mods', 'AOGOWIMSY_ADMIN_ROLE is "mods", not a Discord id (17 to 20 digits)'),
+            ('AOGOWIMSY_ADMIN_ROLE=', 'AOGOWIMSY_ADMIN_ROLE is "", not a Discord id (17 to 20 digits)'),
+        ):
+            self.assertIn(said, self.refused(GOOD_ENV + line + '\n'))
+        example = (HERE / 'aogowimsy.env.example').read_text()  # it says the defaults the code has
+        self.assertIn(f'\n# AOGOWIMSY_AGENT_ASK_BELOW={aw.AGENT_ASK_BELOW}\n', example)
+        self.assertIn(f'\n# AOGOWIMSY_ADMIN_ROLE={aw.ADMIN_ROLE}\n', example)
+
     def test_mode_600_and_stricter_are_taken(self):
         for mode in (0o600, 0o400):
             self.assertEqual(aw.read_settings(self.env(GOOD_ENV, mode)).owner, OWNER)
@@ -2723,6 +2741,8 @@ OWNERS_HELP = (
     '/aogo agent user weight: a bot heard as an agent in the agent channels alone, weight 1 to 100 of its messages an '
     'hour\n'
     '/aogo agent-remove user: it is an agent no more, and heard as before\n'
+    '/aogo agent-ask user: I ask an agent in the first agent channel which model it runs and for what purpose, pinging '
+    'the admins; a weight set below the floor asks it once by itself\n'
     '/aogo allowed: who is allowed and until when, who is trusted, and the agents with their weights\n'
     '/aogo trust user: they reach the session as one you trust, 30 messages an hour, and their reply mentioning me '
     'lets the message it answers through\n'
@@ -2741,8 +2761,8 @@ OWNERS_HELP = (
 )
 # /aogo's subcommands, as a log and an answer name them
 SUBS = (
-    'help, allow, deny, agent, agent-remove, allowed, trust, untrust, weight, unfreeze, admins, people, tone, mode, '
-    'approver'
+    'help, allow, deny, agent, agent-remove, agent-ask, allowed, trust, untrust, weight, unfreeze, admins, people, '
+    'tone, mode, approver'
 )
 TIME_CHOICES = [
     {'name': '2 hours', 'value': '2h'},
@@ -2803,6 +2823,12 @@ AOGO_COMMAND = {
             'type': 1,
             'name': 'agent-remove',
             'description': 'DraVee only: a bot is an agent no more',
+            'options': [{'type': 6, 'name': 'user', 'description': 'The agent', 'required': True}],
+        },
+        {
+            'type': 1,
+            'name': 'agent-ask',
+            'description': 'DraVee only: ask an agent which model runs it and for what purpose, pinging the admins',
             'options': [{'type': 6, 'name': 'user', 'description': 'The agent', 'required': True}],
         },
         {
@@ -5838,7 +5864,7 @@ class Agents(AgentRoom):
     def setUp(self):
         super().setUp()
         self.fake.users[PHEE] = {'id': PHEE, 'username': 'pheewimsy', 'global_name': 'Phee', 'bot': True}
-        self.bot.settings = self.settings._replace(agent_channels=(AGENTS,))
+        self.bot.settings = self.settings._replace(agent_channels=(AGENTS,), ask_below=0)  # AgentFloor's, the floor
 
     def agent_about(self, heard=1, weight=2):
         why = f"draft only: {self.bot.statusline} is missing: Claude Code's status line writes it"
@@ -6080,6 +6106,135 @@ class Agents(AgentRoom):
         )
         self.assertEqual(self.use(OWNER, 'agent', user=PHEE, weight=5), f'AogoWimsy could not answer this: {why}.')
         self.assertEqual(path.read_text(), '{"agents": [{"id": "1000000000000000007", "weight": 500}]}')  # left to mend
+
+
+class AgentFloor(AgentRoom):
+    """an agent's weight set below the floor asks it once, in the first agent channel, which model runs it and for
+    what purpose, pinging the admins' role (DraVee, 2026-12-01; RFC 0001's section 6); /aogo agent-ask at any time"""
+
+    def setUp(self):
+        super().setUp()
+        self.fake.users[PHEE] = {'id': PHEE, 'username': 'pheewimsy', 'global_name': 'Phee', 'bot': True}
+        self.bot.settings = self.settings._replace(agent_channels=(AGENTS, HELP), admin_role=HELPERS_ROLE)
+
+    def asked(self, channel=AGENTS):
+        """the questions AogoWimsy posted in a channel: their bodies"""
+        return [body for _, _, _, body in self.fake.posts('POST', f'/channels/{channel}/messages')]
+
+    def question(self, agent=PHEE):
+        return {
+            'content': f'<@{agent}> <@&{HELPERS_ROLE}> Which model do you run, and for what purpose?',
+            'allowed_mentions': {'parse': [], 'users': [agent], 'roles': [HELPERS_ROLE], 'replied_user': False},
+        }
+
+    def test_a_drop_below_the_floor_asks_once_and_a_new_drop_asks_again(self):
+        self.use(OWNER, 'agent', user=PHEE, weight=20)
+        self.assertEqual(self.asked(), [])
+        said = self.use(OWNER, 'agent', user=PHEE, weight=5)
+        self.assertEqual(
+            said,
+            f'<@{PHEE}> is an agent: its messages in the agent channels reach the session, 5 an hour. It was 20 an '
+            f'hour. It is below the floor of 10: I ask it now in <#{AGENTS}> which model it runs and for what purpose, '
+            f'pinging <@&{HELPERS_ROLE}>.',
+        )
+        self.assertEqual(self.asked(), [self.question()])
+        self.assertEqual(self.asked(HELP), [])  # the first agent channel alone
+        posted = self.fake.last(AGENTS)['id']
+        [(change, _), (text, meta)] = self.notices()[-2:]
+        self.assertTrue(change.endswith(f'pinging role {HELPERS_ROLE}.'), change)
+        self.assertEqual(
+            text,
+            f'AogoWimsy asked the agent Phee ({PHEE}), whose weight fell to 5 an hour, below 10, in channel {AGENTS} '
+            f'which model it runs and for what purpose, pinging role {HELPERS_ROLE} (message {posted}); its answer '
+            'reaches you as its other messages do.',
+        )
+        self.assertEqual(
+            meta,
+            {
+                'kind': 'notice',
+                'user': 'Phee',
+                'user_id': PHEE,
+                'channel': AGENTS,
+                'weight': '5',
+                'message_id': posted,
+            },
+        )
+        said = self.use(OWNER, 'agent', user=PHEE, weight=3)
+        self.assertTrue(
+            said.endswith('It stays below the floor of 10, so no question goes again; /aogo agent-ask asks it.')
+        )
+        self.use(OWNER, 'agent', user=PHEE, weight=10)  # at the floor: no question
+        self.assertEqual(len(self.asked()), 1)
+        self.use(OWNER, 'agent', user=PHEE, weight=9)  # a new drop
+        self.assertEqual(self.asked(), [self.question()] * 2)
+        self.pushes.clear()
+        answer = self.heard(AGENTS, PHEE, 'Opus 5.5, coordinating Fuddles work', reply_to=posted)
+        self.assertEqual([meta['message_id'] for _, meta in self.pushes], [answer])  # a reply to its post reaches it
+
+    def test_a_new_agent_below_the_floor_is_asked_and_a_floor_of_0_asks_never(self):
+        self.use(OWNER, 'agent', user=PHEE, weight=2)
+        self.assertEqual(self.asked(), [self.question()])
+        self.use(OWNER, 'agent-remove', user=PHEE)
+        self.bot.settings = self.bot.settings._replace(ask_below=0)
+        said = self.use(OWNER, 'agent', user=PHEE, weight=1)
+        self.assertEqual(
+            said, f'<@{PHEE}> is an agent: its messages in the agent channels reach the session, 1 an hour.'
+        )
+        self.assertEqual(len(self.asked()), 1)
+
+    def test_without_agent_channels_no_question_goes_and_the_answer_says_so(self):
+        self.bot.settings = self.bot.settings._replace(agent_channels=())
+        said = self.use(OWNER, 'agent', user=PHEE, weight=5)
+        self.assertTrue(
+            said.endswith(
+                'AOGOWIMSY_AGENT_CHANNELS lists none: none of its messages reach the session, and no question goes '
+                'for its weight below 10.'
+            ),
+            said,
+        )
+        self.assertEqual(
+            self.use(OWNER, 'agent-ask', user=PHEE),
+            f'AOGOWIMSY_AGENT_CHANNELS lists none: there is no agent channel to ask <@{PHEE}> in.',
+        )
+        self.assertEqual(self.fake.posts('POST', f'/channels/{AGENTS}/messages'), [])
+
+    def test_agent_ask_is_the_owners_for_an_agent_and_asks_at_any_time(self):
+        self.assertEqual(self.use(FRIEND, 'agent-ask', user=PHEE), f'Only <@{OWNER}> can use /aogo agent-ask.')
+        self.assertEqual(
+            self.use(OWNER, 'agent-ask', user=PHEE), f'<@{PHEE}> is not an agent: /aogo agent makes a bot one first.'
+        )
+        self.use(OWNER, 'agent', user=PHEE, weight=40)
+        self.pushes.clear()
+        said = self.use(OWNER, 'agent-ask', user=PHEE)
+        self.assertEqual(
+            said,
+            f'I ask <@{PHEE}> now in <#{AGENTS}> which model it runs and for what purpose, pinging <@&{HELPERS_ROLE}>.',
+        )
+        self.assertEqual(self.asked(), [self.question()])
+        posted = self.fake.last(AGENTS)['id']
+        [(text, meta)] = self.pushes
+        self.assertEqual(
+            text,
+            f'AogoWimsy asked the agent Phee ({PHEE}) in channel {AGENTS} which model it runs and for what purpose, '
+            f'pinging role {HELPERS_ROLE} (message {posted}); its answer reaches you as its other messages do.',
+        )
+        self.assertEqual((meta['kind'], meta['weight']), ('notice', '40'))
+
+    def test_a_question_discord_refuses_is_an_error_the_owner_gets_too_and_the_weight_stays(self):
+        self.fake.fail[('POST', f'/channels/{AGENTS}/messages')] = (
+            403,
+            {'message': 'Missing Permissions', 'code': 50013},
+        )
+        self.use(OWNER, 'agent', user=PHEE, weight=5)
+        self.assertEqual(self.bot.standing(PHEE).per_hour, 5)
+        said = (
+            f'AogoWimsy could not ask the agent Phee ({PHEE}), whose weight fell to 5 an hour, below 10, in channel '
+            f'{AGENTS} which model it runs and for what purpose: Discord answered 403 to POST /channels/{AGENTS}/'
+            'messages: Missing Permissions (code 50013)'
+        )
+        text, meta = self.pushes[-1]
+        self.assertEqual((text, meta['kind']), (said, 'error'))
+        self.assertEqual([m['content'] for m in self.fake.messages[DM] if m['author'] == BOT], [said])
 
 
 class Instructions(WithDiscord):
