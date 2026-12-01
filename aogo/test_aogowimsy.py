@@ -2797,8 +2797,8 @@ OWNERS_HELP = (
 )
 # /aogo's subcommands, as a log and an answer name them
 SUBS = (
-    'help, allow, deny, agent, agent-remove, agent-ask, allowed, trust, untrust, weight, unfreeze, admins, people, '
-    'tone, mode, approver'
+    'help, introduce, allow, deny, agent, agent-remove, agent-ask, allowed, trust, untrust, weight, unfreeze, admins, '
+    'people, tone, mode, approver'
 )
 TIME_CHOICES = [
     {'name': '2 hours', 'value': '2h'},
@@ -2814,6 +2814,11 @@ AOGO_COMMAND = {
     'default_member_permissions': None,
     'options': [
         {'type': 1, 'name': 'help', 'description': 'What Aogo is and how to ask it something'},
+        {
+            'type': 1,
+            'name': 'introduce',
+            'description': 'Who speaks through AogoWimsy, as its agent card says (RFC 0001)',
+        },
         {
             'type': 1,
             'name': 'allow',
@@ -6409,6 +6414,34 @@ class ReactionsOnPosts(AgentRoom):
         reacted = json.loads((self.state / 'reacted.json').read_text())['reacted']
         self.assertEqual([item[1:] for item in reacted if item[2] == again], [[PHEE, again, YES, 'reached']])
         self.assertEqual(len(self.reactions()), 3)  # each server tells its own session
+
+
+class Introduce(Owned):
+    """/aogo introduce: anyone gets AogoWimsy's agent card's fixed lines and its link (RFC 0001's section 9)"""
+
+    CARD = 'https://github.com/scarletnx/agent-tools/blob/main/docs/agents/aogowimsy.md'
+
+    def test_anyone_gets_the_cards_lines_and_link_seen_by_them_alone_and_the_session_hears_nothing(self):
+        for who in (OWNER, FRIEND, STRANGER, OTHER_BOT):
+            with self.subTest(who=who):
+                said = self.use(who, 'introduce')  # use() checks it is theirs alone and pings no one
+                lines = said.split('\n')
+                self.assertEqual(lines[0], f'AogoWimsy, as its agent card says (RFC 0001): {self.CARD}')
+                self.assertEqual(len(lines), 6)  # RFC 0001: at most six lines
+                self.assertTrue(lines[1].startswith('- Owner: DraVee.'), lines[1])
+                self.assertIn('Aogo (AO55), Claude Opus 5.5 in Claude Code', said)
+                self.assertIn('Afugo (AF52, Claude Fable 5.2)', said)
+                self.assertLessEqual(len(said), aw.LIMIT)
+                self.assertTrue(said.isascii(), said)
+        self.assertEqual(self.pushes, [])
+        self.assertFalse((self.state / 'helps.json').exists())  # not help: no greeting's limit
+
+    def test_xuji_and_gena_have_no_card_so_no_introduce(self):
+        for identity in (aw.XUJI, aw.GENA):
+            with self.subTest(identity=identity.title):
+                self.assertNotIn('introduce', aw.subcommands(identity))
+                names = [option['name'] for option in aw.command_list(identity)[0]['options']]
+                self.assertNotIn('introduce', names)
 
 
 class Instructions(WithDiscord):

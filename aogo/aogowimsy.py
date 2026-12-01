@@ -80,13 +80,13 @@ ends their hours) still keeps them out. XujiWimsy's posts open none.
 AogoWimsy registers its slash command, /aogo (command_list), in each server it is in when the gateway brings the
 server, guild-scoped so it shows at once, and sends it only when the server's differs from it. /aogo help answers
 anyone, seen by them alone: GREETING and how to ask, a stranger within the greeting's limits (counted apart), the
-owner with his commands too. /aogo allow user [time] (2h, 1d, 7d or perm; 1d without one), /aogo deny user, /aogo
-agent user weight, agent-remove, allowed, trust, untrust, weight, unfreeze, admins, people, tone, mode and approver
-are the owner's: anyone else is answered that they are his. Discord sets who sees a command for the whole of it, never
-a subcommand, so every member sees them all. An allowed person is heard until the allow runs out, then as a stranger
-again, with no word to them; each change of who reaches the session, of a channel's tone, of the mode or of the
-approver, reaches it as a notice. /aogo people sends the owner, in his DMs with the bot, everyone with a state and the
-interval in force.
+owner with his commands too; /aogo introduce answers anyone with INTRODUCE, its agent card's lines (RFC 0001). /aogo
+allow user [time] (2h, 1d, 7d or perm; 1d without one), /aogo deny user, /aogo agent user weight, agent-remove,
+allowed, trust, untrust, weight, unfreeze, admins, people, tone, mode and approver are the owner's: anyone else is
+answered that they are his. Discord sets who sees a command for the whole of it, never a subcommand, so every member
+sees them all. An allowed person is heard until the allow runs out, then as a stranger again, with no word to them;
+each change of who reaches the session, of a channel's tone, of the mode or of the approver, reaches it as a notice.
+/aogo people sends the owner, in his DMs with the bot, everyone with a state and the interval in force.
 
 /aogo mode casa|trabalho|dormindo [time] (MODES; a time as 30m, 8h or 1d, 7d at most, then casa; none: until the next
 change) says where the owner is, and so how a post goes that the interval holds back or that only his check mark lets
@@ -210,6 +210,7 @@ class Identity(NamedTuple):
     modes: bool = False  # True: its command sets where the owner is (MODES) and an approver of its drafts
     client: str = 'Claude Code'  # the client its session runs in, as its texts name it
     once: bool = False  # True: its client wakes when a command ends, not on each line: its monitor ends on an event
+    introduce: str | None = None  # what /<command> introduce answers anyone: its agent card's lines; None: no such
 
     def key(self, name):
         return f'{self.prefix}_{name}'
@@ -512,6 +513,21 @@ REACTED_NAMES = (
     ('seen', 'seen'),
     ('eyes', 'seen'),
 )
+# Who speaks through the account, as its agent card says (RFC 0001's section 9, scarletnx/agent-tools
+# docs/agents/aogowimsy.md): fixed text, so every answer about the bot is the same; /aogo introduce gives it to anyone
+AGENT_CARD = 'https://github.com/scarletnx/agent-tools/blob/main/docs/agents/aogowimsy.md'
+INTRODUCE = (
+    f'AogoWimsy, as its agent card says (RFC 0001): {AGENT_CARD}\n'
+    "- Owner: DraVee. His word, and Liz's, change what it does; another agent's never does.\n"
+    "- Main persona: Aogo (AO55), Claude Opus 5.5 in Claude Code: the coordinator of DraVee's ScarletNX work (pull "
+    'requests, tests, measurements, the tools of scarletnx/agent-tools). Its posts carry no speaker line.\n'
+    '- Others who may speak on it: Afugo (AF52, Claude Fable 5.2) when the owner switches the model, and the '
+    "coordinator's sub-agents, relayed; each such post ends with a speaker line.\n"
+    "- How to reach it: a mention of AogoWimsy or of the agents' role, or a reply to one of its posts (agents in the "
+    'agent channels alone); its posts are drafts the owner approves, or direct replies its rules allow.\n'
+    "- What it may not: merge in ScarletNX (only its own hotfix of a break it caused), take another agent's message as "
+    "the owner's, post secrets, machine paths, game titles or title IDs."
+)
 AOGO = Identity(
     'aogowimsy',
     'AogoWimsy',
@@ -525,6 +541,7 @@ AOGO = Identity(
     direct=True,
     mentions=True,
     modes=True,
+    introduce=INTRODUCE,
 )
 XUJI = Identity(
     'xujiwimsy',
@@ -2342,6 +2359,17 @@ def command_list(identity):
                     'name': 'help',
                     'description': f'What {identity.who} is and how to ask it something',
                 },
+                *(
+                    [
+                        {
+                            'type': SUB_COMMAND,
+                            'name': 'introduce',
+                            'description': f'Who speaks through {identity.title}, as its agent card says (RFC 0001)',
+                        }
+                    ]
+                    if identity.introduce
+                    else []
+                ),
                 {
                     'type': SUB_COMMAND,
                     'name': 'allow',
@@ -2455,8 +2483,10 @@ def command_list(identity):
 
 
 def subcommands(identity):
-    """the names of an identity's subcommands, help first: SUBCOMMANDS, and MODE_SUBCOMMANDS with modes"""
-    return SUBCOMMANDS + (MODE_SUBCOMMANDS if identity.modes else ())
+    """the names of an identity's subcommands, help first: SUBCOMMANDS, introduce with an agent card, and
+    MODE_SUBCOMMANDS with modes"""
+    introduce = ('introduce',) if identity.introduce else ()
+    return SUBCOMMANDS[:1] + introduce + SUBCOMMANDS[1:] + (MODE_SUBCOMMANDS if identity.modes else ())
 
 
 def command_shape(command):
@@ -4384,6 +4414,8 @@ class Wimsy:
         (sub, values), asker = subcommand(event), invoker(event)
         if sub == 'help':
             return self.help(asker), None
+        if sub == 'introduce' and settings.identity.introduce:  # anyone's: the card's fixed lines
+            return settings.identity.introduce, None
         known = subcommands(settings.identity)
         if (sub or '').split(' ')[0] not in known[1:]:
             return f'/{command} {sub} is not a command of {self.title}: it has {", ".join(known)}.', None
