@@ -911,7 +911,7 @@ class WithDiscord(unittest.TestCase):
 
 
 class Post(WithDiscord):
-    def test_approved_posts_the_text_as_it_is_pinging_no_one_and_says_so_on_the_draft(self):
+    def test_approved_posts_the_text_as_it_is_pinging_only_the_user_it_names_and_says_so_on_the_draft(self):
         text = 'Built: <@1000000000000000004> @everyone **done**\nsecond line'
         self.owner_answers(6, YES)
         got = self.tool('discord_post', channel=GENERAL, text=text)
@@ -921,7 +921,8 @@ class Post(WithDiscord):
         self.assertEqual(got['link'], f'https://discord.com/channels/{GUILD}/{GENERAL}/{posted["id"]}')
         self.assertEqual(posted['content'], text)
         body = self.fake.posts('POST', f'/channels/{GENERAL}/messages')[0][3]
-        self.assertEqual(body['allowed_mentions'], {'parse': [], 'replied_user': False})
+        want = {'parse': [], 'users': ['1000000000000000004'], 'replied_user': False}
+        self.assertEqual(body['allowed_mentions'], want)  # the named user only: never @everyone
         self.assertNotIn('message_reference', body)
         draft = self.fake.last(DM)
         self.assertEqual(got['draft'], draft['id'])
@@ -7043,3 +7044,21 @@ class ClaudeProcess(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class NamedPings(unittest.TestCase):
+    def test_a_post_pings_the_users_it_names_once_each_and_never_a_role_everyone_or_here(self):
+        text = '<@1221517882022694992> and <@!1577104767853797478>, again <@1221517882022694992>; <@&1566875769764970676> @everyone @here'
+        self.assertEqual(aw.named_users(text), ['1221517882022694992', '1577104767853797478'])
+        self.assertEqual(
+            aw.post_mentions(text),
+            {'parse': [], 'replied_user': False, 'users': ['1221517882022694992', '1577104767853797478']},
+        )
+        self.assertEqual(aw.post_mentions('no one here'), {'parse': [], 'replied_user': False})
+        body = aw.direct_body(text, None, '1', [])
+        self.assertEqual(body['allowed_mentions']['users'], ['1221517882022694992', '1577104767853797478'])
+        self.assertNotIn('roles', body['allowed_mentions'])
+
+    def test_a_post_names_at_most_discord_s_100_users(self):
+        text = ' '.join(f'<@{10**17 + k}>' for k in range(120))
+        self.assertEqual(len(aw.named_users(text)), 100)

@@ -16,7 +16,7 @@ and XujiWimsy and GenaWimsy any client but Claude Code: each refuses the other's
 never starts the other one's bot. Its tools:
 
     discord_post         a draft in the owner's DMs with the bot, with a check mark and a cross: only the owner's
-                         check mark posts it (or the approver's, on their copy), as it is, pinging no one; with
+                         check mark posts it (or the approver's, on their copy), as it is, pinging only the users it names; with
                          direct, AogoWimsy's goes at once where its rules let it (way, post_direct), else an error
                          naming why; away from home (/aogo mode), queued for the interval's turn or held for casa
     discord_post_status  the same wait, on a draft that came back still waiting
@@ -1591,9 +1591,29 @@ def multipart(body, files):
     return b''.join(parts), f'multipart/form-data; boundary={boundary}'
 
 
+NAMED = re.compile(r'<@!?([0-9]{17,20})>')
+
+
+def named_users(text):
+    """the users a post names with <@id> (or <@!id>), in order, each once, at most Discord's 100: the only ones it
+    pings; a role, @everyone and @here never ping"""
+    seen = []
+    for user in NAMED.findall(text):
+        if user not in seen:
+            seen.append(user)
+    return seen[:100]
+
+
+def post_mentions(text):
+    """a post's allowed_mentions: the users its text names, and no one else (a post naming no one pings no one)"""
+    users = named_users(text)
+    return {'parse': [], 'replied_user': False} | ({'users': users} if users else {})
+
+
 def direct_body(text, reply_to, channel, files):
-    """a direct post's JSON: pinging no one, the reply's reference, and the files' places in the multipart form"""
-    body = {'content': text, 'allowed_mentions': {'parse': [], 'replied_user': False}}
+    """a direct post's JSON: pinging the users it names alone, the reply's reference, and the files' places in the
+    multipart form"""
+    body = {'content': text, 'allowed_mentions': post_mentions(text)}
     if reply_to:
         body['message_reference'] = {'message_id': reply_to, 'channel_id': channel, 'fail_if_not_exists': True}
     if files:
@@ -2137,7 +2157,7 @@ def waiting_card(where, reply_to, note='', twin=None):
     lines = [f'Channel: #{name} ({channel})']
     if reply_to:
         lines.append(f'Replying to: {link(where.get("guild_id"), channel, reply_to)}')
-    lines.append(f'{YES} posts the text above as it is, pinging no one; {NO} drops it.')
+    lines.append(f'{YES} posts the text above as it is, pinging only the users it names; {NO} drops it.')
     if note:
         lines.append(note)
     return {
@@ -4057,7 +4077,7 @@ class Wimsy:
         sending = waiting_card(where, reply_to, twin=twin)
         sending.update(title=f'Sending to #{name}', footer={'text': footer('sending', channel, reply_to, twin)})
         self.edit(dm, draft, sending)
-        body = {'content': message['content'], 'allowed_mentions': {'parse': [], 'replied_user': False}}
+        body = {'content': message['content'], 'allowed_mentions': post_mentions(message['content'])}
         if reply_to:
             body['message_reference'] = {'message_id': reply_to, 'channel_id': channel, 'fail_if_not_exists': True}
         files = []
