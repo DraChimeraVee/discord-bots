@@ -38,6 +38,8 @@ never starts the other one's bot. Its tools:
                          alone)
     discord_cancel       takes back, by the mark discord_post gave, a post queued for its turn or held for casa, before
                          it goes; one that left already is an error saying how (AogoWimsy alone)
+    discord_tracer_upload a run's .log (then its .jsonl and .csv) posted at once in Tracer's channel, its text the
+                         build alone (main or PR #N): no draft, no interval, 60 an hour (AogoWimsy alone)
 
 AogoWimsy is also a Claude Code channel (experimental capability claude/channel): once the session is up it stays on
 Discord's gateway, and pushes into the session, as notifications/claude/channel, each message addressed to AogoWimsy
@@ -211,6 +213,7 @@ class Identity(NamedTuple):
     client: str = 'Claude Code'  # the client its session runs in, as its texts name it
     once: bool = False  # True: its client wakes when a command ends, not on each line: its monitor ends on an event
     introduce: str | None = None  # what /<command> introduce answers anyone: its agent card's lines; None: no such
+    tracer: bool = False  # True: discord_tracer_upload sends its runs' logs to Tracer's channel (TRACER_CHANNEL)
 
     def key(self, name):
         return f'{self.prefix}_{name}'
@@ -241,6 +244,7 @@ class Identity(NamedTuple):
             self.key('AGENT_CHANNELS'),
             self.key('AGENT_ASK_BELOW'),
             self.key('ADMIN_ROLE'),
+            *((self.key('TRACER_CHANNEL'),) if self.tracer else ()),
         )
 
     @property
@@ -451,6 +455,7 @@ UNREAD = {  # what stops while a state file cannot be read, until it is mended o
     'flags': 'the one-time notes to the owner wait',
     'admins': 'no admin role is pinged',
     'direct': 'no post goes direct',
+    'uploads': 'no run is uploaded to Tracer',
     'mentions': (
         "nothing of a stranger is sorted (no greeting, no mentioned person's reply, no discord_read of a channel with "
         'theirs)'
@@ -542,6 +547,7 @@ AOGO = Identity(
     mentions=True,
     modes=True,
     introduce=INTRODUCE,
+    tracer=True,
 )
 XUJI = Identity(
     'xujiwimsy',
@@ -589,6 +595,13 @@ SOUNDS = {
     '.m4a': 'audio/mp4',
 }
 POSTABLE = IMAGES | SOUNDS  # what discord_post's files may be
+# discord_tracer_upload's: a run's log first, then its report and its samples, as Tracer takes them (wimsy-core's
+# docs/TRACER.md, "An agent's run of a build")
+RUN_FILES = {'.log': 'text/plain', '.jsonl': 'application/x-ndjson', '.csv': 'text/csv'}
+MOST_RUN_FILES = 3  # the logs Tracer keeps of a report
+MOST_RUN_BYTES = 10 << 20  # a file's bytes at most: Discord's limit of a bot's upload with no boost
+UPLOADS_PER_HOUR = 60  # uploads at most, under Tracer's 100 reports an hour of an agent
+BUILD = re.compile(r'main|PR #[1-9][0-9]{0,8}')  # the build a run is of: main, or a pull request's head
 MOST_FILES = 4  # files a post carries; how big each may be is Discord's to say, in the owner's DMs first
 CDN = ('https://cdn.discordapp.com/', 'https://media.discordapp.net/')  # where attachments are fetched from
 MOST_SAVE = 64 << 20  # bytes of one attachment discord_attachments saves at most
@@ -711,6 +724,7 @@ class Settings(NamedTuple):
     agent_channels: tuple = ()  # where agents talk to it, in the env file's order
     ask_below: int = AGENT_ASK_BELOW  # an agent's weight set below it asks the agent which model runs it; 0: never
     admin_role: str = ADMIN_ROLE  # whom that question pings besides the agent
+    tracer_channel: str | None = None  # Tracer's channel, where discord_tracer_upload posts; None: no uploads
 
 
 class Standing(NamedTuple):
@@ -876,7 +890,11 @@ def read_settings(path, identity=AOGO):
     below_key, admin_key = identity.key('AGENT_ASK_BELOW'), identity.key('ADMIN_ROLE')
     below = whole_text(path, below_key, values[below_key], *AGENT_ASK_RANGE) if below_key in values else AGENT_ASK_BELOW
     admin = snowflake(values[admin_key], f'{path}: {admin_key}') if admin_key in values else ADMIN_ROLE
-    return Settings(token, owner, users, channels, identity, *limits, direct, minutes, roles, agents, below, admin)
+    tracer_key = identity.key('TRACER_CHANNEL')
+    tracer = snowflake(values[tracer_key], f'{path}: {tracer_key}') if tracer_key in values else None
+    return Settings(
+        token, owner, users, channels, identity, *limits, direct, minutes, roles, agents, below, admin, tracer
+    )
 
 
 def whole_text(path, key, value, low, high):
@@ -1655,6 +1673,49 @@ def attached(value, title):
     return found
 
 
+def run_files(value, token):
+    """the files of a run discord_tracer_upload was given, read: [(name, bytes, type)], the log first; Refused naming
+    what is wrong. None of them may hold the bot's token"""
+    kinds = ', '.join(kind[1:] for kind in RUN_FILES)
+    if not isinstance(value, list) or not value:
+        raise Refused(
+            f"files is {shown(value)}, not a list of 1 to {MOST_RUN_FILES} absolute paths: the run's .log first, then "
+            'its .jsonl report and its .csv samples'
+        )
+    if len(value) > MOST_RUN_FILES:
+        raise Refused(f'files names {len(value)} files: a run carries 1 to {MOST_RUN_FILES}, the logs Tracer keeps')
+    found = []
+    for place, item in enumerate(value, 1):
+        if not isinstance(item, str) or not os.path.isabs(item):
+            raise Refused(f'files item {place} is {shown(item)}, not an absolute path')
+        path = Path(item)
+        kind = RUN_FILES.get(path.suffix.lower())
+        if not kind:
+            raise Refused(
+                f"files item {place} is a {path.suffix or 'file without a suffix'}: a run's files are {kinds}"
+            )
+        if place == 1 and path.suffix.lower() != '.log':
+            raise Refused(
+                f"files item 1 is {path.name}: the run's .log goes first, as Tracer takes the build from the first log"
+            )
+        try:
+            size = path.stat().st_size
+            if size > MOST_RUN_BYTES:
+                raise Refused(
+                    f'files item {place}, {path.name}, is {size / 1048576:.1f} MiB: Discord takes '
+                    f'{MOST_RUN_BYTES >> 20} MiB a file from a bot'
+                )
+            data = path.read_bytes()
+        except OSError as error:
+            raise Refused(f'files item {place} is {item}, which cannot be read: {error.strerror or error}') from None
+        if not data:
+            raise Refused(f'files item {place}, {item}, is empty')
+        if token and token.encode() in data:
+            raise Refused(f"files item {place}, {path.name}, holds the bot's token: it is not uploaded")
+        found.append((path.name, data, kind))
+    return found
+
+
 def xdg_folder(variable, fallback, server, environ=None):
     """the XDG base folder a variable names when it is an absolute path (the XDG spec ignores any other), else
     ~/fallback; then the server's name (aogowimsy, xujiwimsy)"""
@@ -1794,6 +1855,17 @@ SHAPES = {
             and isinstance(item[3], str)
             and 0 < len(item[3]) <= 64
             and isinstance(item[4], str)
+        ),
+    ),
+    'uploads': (
+        '[time, its id, the post or null]',
+        lambda item: (
+            isinstance(item, list)
+            and len(item) == 3
+            and stamp(item[0])
+            and isinstance(item[1], str)
+            and re.fullmatch(r'[0-9a-f]{32}', item[1]) is not None
+            and (item[2] is None or an_id(item[2]))
         ),
     ),
     'direct': (
@@ -3186,6 +3258,7 @@ class Wimsy:
             'discord_allowed': self.allowed_list,
             'discord_freeze': self.freeze,
             'discord_cancel': self.cancel,
+            'discord_tracer_upload': self.tracer_upload,
         }
         return tools[name](args, cancelled, progress)
 
@@ -3557,6 +3630,59 @@ class Wimsy:
             at = text.index(token)
             hits.append(Hit(TOKEN_RULE, text.count('\n', 0, at) + 1, at - text.rfind('\n', 0, at), None))
         return hits
+
+    def tracer_upload(self, args, cancelled, progress):
+        """a run's files posted in Tracer's channel at once, its text the build alone: no draft and no interval, as
+        Tracer takes them and nobody reads them, within UPLOADS_PER_HOUR; Refused naming what is wrong"""
+        take(args, 'discord_tracer_upload', ('build', 'files'), ())
+        settings, identity = self.settings, self.settings.identity
+        channel = settings.tracer_channel
+        if not identity.tracer or not channel:
+            raise Refused(
+                f"{identity.key('TRACER_CHANNEL')} is not set in {self.title}'s env file: it uploads to no channel"
+            )
+        build = args['build']
+        if not isinstance(build, str) or not BUILD.fullmatch(build):
+            raise Refused(f'build is {shown(build)}, not "main" nor "PR #N" for a pull request\'s head')
+        hits = self.leaks(build)
+        if hits:
+            raise Refused(f'the pre-harness keeps this text from going: {"; ".join(hit.said() for hit in hits)}')
+        files = run_files(args['files'], settings.token)
+        where = self.where(channel, reading=False)
+        now, mark = self.store.now(), uuid.uuid4().hex
+        with self.store.locked():
+            records = [item for item in self.store.load('uploads') if item[0] > now - 3600]
+            if len(records) >= UPLOADS_PER_HOUR:
+                after = min(item[0] for item in records) + 3600
+                raise Refused(
+                    f'{len(records)} runs went to Tracer in the last hour, the most ({UPLOADS_PER_HOUR}): the next '
+                    f'goes from {hour_minute(after)} UTC ({utc(after)})'
+                )
+            self.store.save('uploads', records + [[now, mark, None]])
+        body = {
+            'content': build,
+            'allowed_mentions': {'parse': []},
+            'attachments': [{'id': place, 'filename': name} for place, (name, _, _) in enumerate(files)],
+        }
+        try:
+            posted = self.discord('POST', f'/channels/{channel}/messages', body, files)['id']
+        except DiscordError:
+            with self.store.locked():  # nothing went: its place in the hour taken back
+                self.store.save('uploads', [item for item in self.store.load('uploads') if item[1] != mark])
+            raise
+        with self.store.locked():
+            items = self.store.load('uploads')
+            self.store.save('uploads', [item[:2] + [posted] if item[1] == mark else item for item in items])
+        log(f'discord_tracer_upload: {build}, {len(files)} file(s), message {posted} in channel {channel}')
+        return {
+            'status': 'sent',
+            'build': build,
+            'files': [name for name, _, _ in files],
+            'link': link(where.get('guild_id'), channel, posted),
+            'message': posted,
+            'channel': channel,
+            'left': UPLOADS_PER_HOUR - len(records) - 1,
+        }
 
     def post_direct(self, channel, text, reply_to, args):
         """a post that goes at once, with no draft, when the rules let it; else Refused naming the rule and, for the
@@ -6259,6 +6385,7 @@ TOOL_NAMES = (
     'discord_allowed',
     'discord_freeze',
     'discord_cancel',
+    'discord_tracer_upload',
 )
 
 
@@ -6619,8 +6746,41 @@ def tool_list(identity):
             'additionalProperties': False,
         },
     }
+    tracer = {
+        'name': 'discord_tracer_upload',
+        'description': (
+            f"Send a run of a ScarletNX build to Tracer, posted at once in Tracer's channel ({identity.key('TRACER_CHANNEL')}), "
+            'with no draft and outside the interval: its text is the build alone, "main" or "PR #N" for a pull '
+            "request's head, and files are 1 to 3 absolute paths, the run's .log first (Tracer takes the build's "
+            'commit from it), then its .jsonl report and its .csv samples, 10 MiB each at most. A file holding the '
+            f"bot's token is refused; the build passes the pre-harness's outbound rules. {UPLOADS_PER_HOUR} an hour at "
+            'most. Tracer answers in the channel, a report per run; an agent is told why when it makes none. Returns JSON '
+            '{"status": "sent", "build", "files", "link", "message", "channel", "left" (uploads left this hour)}.'
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'build': {'type': 'string', 'pattern': '^(main|PR #[1-9][0-9]{0,8})$', 'description': 'the build'},
+                'files': {
+                    'type': 'array',
+                    'items': {'type': 'string'},
+                    'minItems': 1,
+                    'maxItems': MOST_RUN_FILES,
+                    'description': "absolute paths: the run's .log first, then its .jsonl and .csv",
+                },
+            },
+            'required': ['build', 'files'],
+            'additionalProperties': False,
+        },
+    }
     owned = [allowed, freeze] if identity.command else []
-    return tools + ([upload] if identity.drawn else []) + owned + ([cancel] if identity.modes else [])
+    return (
+        tools
+        + ([upload] if identity.drawn else [])
+        + owned
+        + ([cancel] if identity.modes else [])
+        + ([tracer] if identity.tracer else [])
+    )
 
 
 def failure(rid, code, message, data=None):
