@@ -636,6 +636,12 @@ class EnvFile(unittest.TestCase):
         example = (HERE / 'aogowimsy.env.example').read_text()
         self.assertIn('\n# AOGOWIMSY_TRACER_CHANNEL=', example)
         self.assertNotIn('XUJIWIMSY_TRACER_CHANNEL', aw.XUJI.keys)  # AogoWimsy's alone
+        tool = Path(self.folder.name) / 'game-tag.py'
+        tool.write_text('')
+        self.assertEqual(aw.read_settings(self.env(GOOD_ENV + f'AOGOWIMSY_GAME_TAG={tool}\n')).game_tag, str(tool))
+        said = self.refused(GOOD_ENV + 'AOGOWIMSY_GAME_TAG=tools/game-tag.py\n')
+        self.assertIn('AOGOWIMSY_GAME_TAG is "tools/game-tag.py", not the absolute path of a file', said)
+        self.assertIn('\n# AOGOWIMSY_GAME_TAG=', example)
 
     def test_a_missing_file_says_so(self):
         with self.assertRaisesRegex(aw.Refused, 'nowhere.env cannot be read'):
@@ -4146,7 +4152,7 @@ class TracerUpload(Statused):
             ({'build': 'main', 'files': [str(self.home / 'empty.log')]}, 'is empty'),
             (
                 {'build': 'main', 'files': [str(token)]},
-                "files item 1, token.log, holds the bot's token: it is not uploaded",
+                "files item 1, token.log holds the bot's token at line 1",
             ),
             ({'build': 'main', 'files': []}, 'files is [], not a list of 1 to 3 absolute paths'),
             ({'build': 'main'}, 'discord_tracer_upload needs files'),
@@ -4158,6 +4164,78 @@ class TracerUpload(Statused):
         self.assertEqual(self.fake.messages[HELP], [])  # nothing went
         self.bot.settings = self.settings  # no channel set
         self.assertIn('AOGOWIMSY_TRACER_CHANNEL is not set', self.upload(build='main', files=[log]))
+
+    # a stand-in for the workspace's game-tag.py: its scan of stdin, a line a hit, for one made-up ID and one made-up
+    # name; exit 1 when it found one, 2 with FAIL in the text
+    FAKE_TAG = (
+        'import sys\n'
+        'text = sys.stdin.read()\n'
+        'if "FAIL" in text:\n'
+        '    print("game-tag: cannot read the key", file=sys.stderr)\n'
+        '    sys.exit(2)\n'
+        'hits = 0\n'
+        'for n, line in enumerate(text.split("\\n"), 1):\n'
+        '    if "0100abcdef012000" in line:\n'
+        '        print(f"-:{n}: game-12345678 0100abcdef012000")\n'
+        '        hits += 1\n'
+        '    if "Made Up Game" in line:\n'
+        '        print(f\'-:{n}: game-12345678, game-9abcdef0 "Made Up Game"\')\n'
+        '        hits += 1\n'
+        'sys.exit(1 if hits else 0)\n'
+    )
+
+    def tagging(self):
+        tool = self.home / 'game-tag.py'
+        tool.write_text(self.FAKE_TAG)
+        self.bot.settings = self.bot.settings._replace(game_tag=str(tool))
+
+    def test_the_copy_uploaded_is_scrubbed_and_the_file_stays(self):
+        self.tagging()
+        original = (
+            '[   0.00] ScarletNX - Made Up Game\n'
+            '[   0.00] build: ScarletNX main 1234abc (clang 23.1.3, Linux x86_64)\n'
+            '[   0.30] game: 0100abcdef012000, version 1.0.0\n'
+            '[   0.40] loading /home/someone/games/save.bin and /root/fleet/run.log\n'
+            '[   0.50] amberlith runs as 0100000000001000; net: 192.168.1.20 and fd12:3456::1; mail me@example.com\n'
+        )
+        self.run_log.write_text(original)
+        self.assertIsInstance(self.upload(build='main', files=[str(self.run_log)]), dict)
+        posted = self.fake.last(HELP)
+        sent = self.fake.blobs[urllib.parse.urlsplit(posted['attachments'][0]['url']).path][0].decode()
+        self.assertEqual(
+            sent,
+            '[   0.00] ScarletNX - game-12345678\n'
+            '[   0.00] build: ScarletNX main 1234abc (clang 23.1.3, Linux x86_64)\n'
+            '[   0.30] game: game-12345678, version 1.0.0\n'
+            '[   0.40] loading ~/games/save.bin and ~/fleet/run.log\n'
+            '[   0.50] amberlith runs as 0100000000001000; net: [ip] and [ip]; mail [email]\n',
+        )
+        self.assertEqual(self.run_log.read_text(), original)  # the file on disk as it was
+
+    def test_what_survives_the_scrub_is_refused_naming_the_rule_and_the_line(self):
+        self.tagging()
+        github = 'ghp_' + 'A1b2C3d4' * 5  # made up, of a GitHub token's shape
+        for lines, value, said in (
+            (['a line', 'from /tmp/claude-1000/x'], '/tmp/claude-1000/x', 'machine-path at line 2'),
+            (['a line', 'a line', f'auth {github}'], github, 'github-token at line 3'),
+            (['another game: 0100fedcba987000'], '0100fedcba987000', 'title-id at line 1'),
+        ):
+            self.run_log.write_text('\n'.join(lines) + '\n')
+            got = self.upload(build='main', files=[str(self.run_log)])
+            self.assertEqual(
+                got,
+                'files item 1, run.log still holds what the pre-harness keeps from going, after the scrub: ' + said,
+            )
+            self.assertNotIn(value, got)  # never the text
+        self.run_log.write_text('a line that makes it FAIL\n')
+        self.assertEqual(
+            self.upload(build='main', files=[str(self.run_log)]),
+            'files item 1, run.log: game-tag.py ended with 2: game-tag: cannot read the key',
+        )
+        self.bot.settings = self.bot.settings._replace(game_tag=None)  # no tool: a title ID is the rules' to find
+        self.run_log.write_text('game: 0100abcdef012000\n')
+        self.assertIn('title-id at line 1', self.upload(build='main', files=[str(self.run_log)]))
+        self.assertEqual(self.fake.messages[HELP], [])
 
     def test_sixty_an_hour_then_the_next_said_with_its_time(self):
         for _ in range(aw.UPLOADS_PER_HOUR):
