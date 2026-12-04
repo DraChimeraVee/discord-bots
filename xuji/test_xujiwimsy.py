@@ -196,7 +196,8 @@ class Handshake(WithXuji):
         names = upload['inputSchema']['properties']['name']
         names['enum'] = names['enum'][:4]
         # its command's tools (the allows, the ice) and its drawings' upload are Aogo's under /xuji and its own names
-        aogos = ('discord_cancel',)  # the queue and the held posts are the owner's modes, AogoWimsy's alone
+        # the queue and the held posts are the owner's modes, and the runs sent to Tracer, AogoWimsy's alone
+        aogos = ('discord_cancel', 'discord_tracer_upload')
         as_aogo = json.loads(
             text.replace('XujiWimsy', 'AogoWimsy')
             .replace('XUJIWIMSY', 'AOGOWIMSY')

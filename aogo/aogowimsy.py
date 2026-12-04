@@ -38,6 +38,8 @@ never starts the other one's bot. Its tools:
                          alone)
     discord_cancel       takes back, by the mark discord_post gave, a post queued for its turn or held for casa, before
                          it goes; one that left already is an error saying how (AogoWimsy alone)
+    discord_tracer_upload a run's .log (then its .jsonl and .csv) posted at once in Tracer's channel, its text the
+                         build alone (main or PR #N): no draft, no interval, 60 an hour (AogoWimsy alone)
 
 AogoWimsy is also a Claude Code channel (experimental capability claude/channel): once the session is up it stays on
 Discord's gateway, and pushes into the session, as notifications/claude/channel, each message addressed to AogoWimsy
@@ -174,6 +176,7 @@ import shlex
 import socket
 import ssl
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -211,6 +214,7 @@ class Identity(NamedTuple):
     client: str = 'Claude Code'  # the client its session runs in, as its texts name it
     once: bool = False  # True: its client wakes when a command ends, not on each line: its monitor ends on an event
     introduce: str | None = None  # what /<command> introduce answers anyone: its agent card's lines; None: no such
+    tracer: bool = False  # True: discord_tracer_upload sends its runs' logs to Tracer's channel (TRACER_CHANNEL)
 
     def key(self, name):
         return f'{self.prefix}_{name}'
@@ -241,6 +245,7 @@ class Identity(NamedTuple):
             self.key('AGENT_CHANNELS'),
             self.key('AGENT_ASK_BELOW'),
             self.key('ADMIN_ROLE'),
+            *((self.key('TRACER_CHANNEL'), self.key('GAME_TAG')) if self.tracer else ()),
         )
 
     @property
@@ -451,6 +456,7 @@ UNREAD = {  # what stops while a state file cannot be read, until it is mended o
     'flags': 'the one-time notes to the owner wait',
     'admins': 'no admin role is pinged',
     'direct': 'no post goes direct',
+    'uploads': 'no run is uploaded to Tracer',
     'mentions': (
         "nothing of a stranger is sorted (no greeting, no mentioned person's reply, no discord_read of a channel with "
         'theirs)'
@@ -542,6 +548,7 @@ AOGO = Identity(
     mentions=True,
     modes=True,
     introduce=INTRODUCE,
+    tracer=True,
 )
 XUJI = Identity(
     'xujiwimsy',
@@ -589,6 +596,30 @@ SOUNDS = {
     '.m4a': 'audio/mp4',
 }
 POSTABLE = IMAGES | SOUNDS  # what discord_post's files may be
+# discord_tracer_upload's: a run's log first, then its report and its samples, as Tracer takes them (wimsy-core's
+# docs/TRACER.md, "An agent's run of a build")
+RUN_FILES = {'.log': 'text/plain', '.jsonl': 'application/x-ndjson', '.csv': 'text/csv'}
+MOST_RUN_FILES = 3  # the logs Tracer keeps of a report
+MOST_RUN_BYTES = 10 << 20  # a file's bytes at most: Discord's limit of a bot's upload with no boost
+UPLOADS_PER_HOUR = 60  # uploads at most, under Tracer's 100 reports an hour of an agent
+BUILD = re.compile(r'main|PR #[1-9][0-9]{0,8}')  # the build a run is of: main, or a pull request's head
+# what an uploaded file loses (the pre-harness's outbound rules name the same): a home folder as ~, a private address as
+# [ip], an e-mail address as [email]; a game's title ID and name become its tag (game-tag.py)
+HOME_FOLDER = re.compile(r'(?<![\w.-])(?:/home/[^/\s]+|/root(?![\w-]))')
+PRIVATE_IP = re.compile(
+    r'(?<![\d.])(?:10(?:\.\d{1,3}){3}|127(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}'
+    r'|169\.254(?:\.\d{1,3}){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2})(?!\.?\d)'
+    r'|(?i:(?<![\w:])(?:::1|f[cd][0-9a-f]{2}:[0-9a-f:]*|fe[89ab][0-9a-f]:[0-9a-f:]*)(?![\w:]))'
+)
+EMAIL = re.compile(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b')
+# a Switch system title (below 0100000000010000), which is no game (game-tag.py's rule): Amberlith's own ID among them
+SYSTEM_TITLE = re.compile(r'(?i)\b(?:0x)?01000000000[0-9a-f]{5}\b')
+# a hit of game-tag.py's scan of stdin: its line, the first tag (a name may have several), and the name in quotes or the
+# ID as written
+GAME_TAG_HIT = re.compile(
+    r'-:([0-9]+): (game-[0-9a-f]{8})(?:, game-[0-9a-f]{8})*(?:, untagged \(no ID here\))? (?:"(.+)"|(\S+))$'
+)
+GAME_TAG_SECONDS = 60
 MOST_FILES = 4  # files a post carries; how big each may be is Discord's to say, in the owner's DMs first
 CDN = ('https://cdn.discordapp.com/', 'https://media.discordapp.net/')  # where attachments are fetched from
 MOST_SAVE = 64 << 20  # bytes of one attachment discord_attachments saves at most
@@ -711,6 +742,8 @@ class Settings(NamedTuple):
     agent_channels: tuple = ()  # where agents talk to it, in the env file's order
     ask_below: int = AGENT_ASK_BELOW  # an agent's weight set below it asks the agent which model runs it; 0: never
     admin_role: str = ADMIN_ROLE  # whom that question pings besides the agent
+    tracer_channel: str | None = None  # Tracer's channel, where discord_tracer_upload posts; None: no uploads
+    game_tag: str | None = None  # the ScarletNX workspace's tools/game-tag.py, which tags a run's games; None: none
 
 
 class Standing(NamedTuple):
@@ -876,7 +909,14 @@ def read_settings(path, identity=AOGO):
     below_key, admin_key = identity.key('AGENT_ASK_BELOW'), identity.key('ADMIN_ROLE')
     below = whole_text(path, below_key, values[below_key], *AGENT_ASK_RANGE) if below_key in values else AGENT_ASK_BELOW
     admin = snowflake(values[admin_key], f'{path}: {admin_key}') if admin_key in values else ADMIN_ROLE
-    return Settings(token, owner, users, channels, identity, *limits, direct, minutes, roles, agents, below, admin)
+    tracer_key, tag_key = identity.key('TRACER_CHANNEL'), identity.key('GAME_TAG')
+    tracer = snowflake(values[tracer_key], f'{path}: {tracer_key}') if tracer_key in values else None
+    game_tag = values.get(tag_key)
+    if game_tag is not None and not (os.path.isabs(game_tag) and os.path.isfile(game_tag)):
+        raise Refused(f'{path}: {tag_key} is {shown(game_tag)}, not the absolute path of a file (tools/game-tag.py)')
+    return Settings(
+        token, owner, users, channels, identity, *limits, direct, minutes, roles, agents, below, admin, tracer, game_tag
+    )
 
 
 def whole_text(path, key, value, low, high):
@@ -1794,6 +1834,17 @@ SHAPES = {
             and isinstance(item[3], str)
             and 0 < len(item[3]) <= 64
             and isinstance(item[4], str)
+        ),
+    ),
+    'uploads': (
+        '[time, its id, the post or null]',
+        lambda item: (
+            isinstance(item, list)
+            and len(item) == 3
+            and stamp(item[0])
+            and isinstance(item[1], str)
+            and re.fullmatch(r'[0-9a-f]{32}', item[1]) is not None
+            and (item[2] is None or an_id(item[2]))
         ),
     ),
     'direct': (
@@ -3186,6 +3237,7 @@ class Wimsy:
             'discord_allowed': self.allowed_list,
             'discord_freeze': self.freeze,
             'discord_cancel': self.cancel,
+            'discord_tracer_upload': self.tracer_upload,
         }
         return tools[name](args, cancelled, progress)
 
@@ -3557,6 +3609,148 @@ class Wimsy:
             at = text.index(token)
             hits.append(Hit(TOKEN_RULE, text.count('\n', 0, at) + 1, at - text.rfind('\n', 0, at), None))
         return hits
+
+    def run_files(self, value):
+        """the files of a run discord_tracer_upload was given: [(name, the scrubbed copy's bytes, type)], the log first
+        (scrubbed: tagged); Refused naming what is wrong, and for what survives the scrub the rule and the line, never
+        the text. The files on disk stay as they are"""
+        kinds = ', '.join(kind[1:] for kind in RUN_FILES)
+        if not isinstance(value, list) or not value:
+            raise Refused(
+                f"files is {shown(value)}, not a list of 1 to {MOST_RUN_FILES} absolute paths: the run's .log first, "
+                'then its .jsonl report and its .csv samples'
+            )
+        if len(value) > MOST_RUN_FILES:
+            raise Refused(f'files names {len(value)} files: a run carries 1 to {MOST_RUN_FILES}, the logs Tracer keeps')
+        found = []
+        for place, item in enumerate(value, 1):
+            if not isinstance(item, str) or not os.path.isabs(item):
+                raise Refused(f'files item {place} is {shown(item)}, not an absolute path')
+            path = Path(item)
+            kind = RUN_FILES.get(path.suffix.lower())
+            if not kind:
+                raise Refused(
+                    f"files item {place} is a {path.suffix or 'file without a suffix'}: a run's files are {kinds}"
+                )
+            if place == 1 and path.suffix.lower() != '.log':
+                raise Refused(
+                    f"files item 1 is {path.name}: the run's .log goes first, as Tracer takes the build from the first "
+                    'log'
+                )
+            try:
+                size = path.stat().st_size
+                if size > MOST_RUN_BYTES:
+                    raise Refused(
+                        f'files item {place}, {path.name}, is {size / 1048576:.1f} MiB: Discord takes '
+                        f'{MOST_RUN_BYTES >> 20} MiB a file from a bot'
+                    )
+                data = path.read_bytes()
+            except OSError as error:
+                raise Refused(
+                    f'files item {place} is {item}, which cannot be read: {error.strerror or error}'
+                ) from None
+            if not data:
+                raise Refused(f'files item {place}, {item}, is empty')
+            text = self.scrubbed(data.decode('utf-8', errors='surrogateescape'), f'files item {place}, {path.name}')
+            found.append((path.name, text.encode('utf-8', errors='surrogateescape'), kind))
+        return found
+
+    def scrubbed(self, text, what):
+        """text with a home folder as ~, a private address as [ip], an e-mail address as [email], and each game's title
+        ID and name as its tag; Refused, naming the rule and the line, when an outbound rule still finds something, or
+        the bot's token is in it"""
+        token = self.settings.token
+        if token and token in text:
+            raise Refused(f"{what} holds the bot's token at line {text.count(chr(10), 0, text.index(token)) + 1}")
+        text = EMAIL.sub('[email]', PRIVATE_IP.sub('[ip]', HOME_FOLDER.sub('~', text)))
+        text = self.tagged(text, what)
+        # the scrub's own marks and a system title, which is no game, are not what the rules look for
+        left = caught(self.rules, 'out', SYSTEM_TITLE.sub('<system title>', text.replace('~/', '<home>/')))
+        if left:
+            said = '; '.join(f'{hit.rule.id} at line {hit.line}' for hit in left)
+            raise Refused(f'{what} still holds what the pre-harness keeps from going, after the scrub: {said}')
+        return text
+
+    def tagged(self, text, what):
+        """text with each game's title ID and name that tools/game-tag.py's scan finds as its tag, line by line"""
+        tool = self.settings.game_tag
+        if not tool:
+            return text  # a title ID left is the rules' to find
+        try:
+            done = subprocess.run(
+                [sys.executable, '-I', tool, 'scan', '-'],
+                input=text.encode('utf-8', errors='surrogateescape'),
+                capture_output=True,
+                timeout=GAME_TAG_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise Refused(f'{what}: game-tag.py did not answer ({error}): its games are not tagged') from None
+        said = done.stderr.decode('utf-8', errors='replace').strip().splitlines()
+        if done.returncode not in (0, 1):
+            raise Refused(f'{what}: game-tag.py ended with {done.returncode}: {said[-1] if said else "no message"}')
+        lines = text.split('\n')
+        for line in done.stdout.decode('utf-8', errors='replace').splitlines():
+            hit = GAME_TAG_HIT.match(line)
+            if not hit:
+                continue
+            number, tag, seen = int(hit[1]), hit[2], hit[3] or hit[4]
+            if 1 <= number <= len(lines):
+                lines[number - 1] = lines[number - 1].replace(seen, tag)
+        return '\n'.join(lines)
+
+    def tracer_upload(self, args, cancelled, progress):
+        """a run's files posted in Tracer's channel at once, its text the build alone: no draft and no interval, as
+        Tracer takes them and nobody reads them, within UPLOADS_PER_HOUR; Refused naming what is wrong"""
+        take(args, 'discord_tracer_upload', ('build', 'files'), ())
+        settings, identity = self.settings, self.settings.identity
+        channel = settings.tracer_channel
+        if not identity.tracer or not channel:
+            raise Refused(
+                f"{identity.key('TRACER_CHANNEL')} is not set in {self.title}'s env file: it uploads to no channel"
+            )
+        build = args['build']
+        if not isinstance(build, str) or not BUILD.fullmatch(build):
+            raise Refused(f'build is {shown(build)}, not "main" nor "PR #N" for a pull request\'s head')
+        hits = self.leaks(build)
+        if hits:
+            raise Refused(f'the pre-harness keeps this text from going: {"; ".join(hit.said() for hit in hits)}')
+        files = self.run_files(args['files'])
+        where = self.where(channel, reading=False)
+        now, mark = self.store.now(), uuid.uuid4().hex
+        with self.store.locked():
+            records = [item for item in self.store.load('uploads') if item[0] > now - 3600]
+            if len(records) >= UPLOADS_PER_HOUR:
+                after = min(item[0] for item in records) + 3600
+                raise Refused(
+                    f'{len(records)} runs went to Tracer in the last hour, the most ({UPLOADS_PER_HOUR}): the next '
+                    f'goes from {hour_minute(after)} UTC ({utc(after)})'
+                )
+            self.store.save('uploads', records + [[now, mark, None]])
+        body = {
+            'content': build,
+            'allowed_mentions': {'parse': []},
+            'attachments': [{'id': place, 'filename': name} for place, (name, _, _) in enumerate(files)],
+        }
+        try:
+            posted = self.discord('POST', f'/channels/{channel}/messages', body, files)['id']
+        except DiscordError:
+            with self.store.locked():  # nothing went: its place in the hour taken back
+                self.store.save('uploads', [item for item in self.store.load('uploads') if item[1] != mark])
+            raise
+        with self.store.locked():
+            items = self.store.load('uploads')
+            self.store.save('uploads', [item[:2] + [posted] if item[1] == mark else item for item in items])
+        log(f'discord_tracer_upload: {build}, {len(files)} file(s), message {posted} in channel {channel}')
+        return {
+            'status': 'sent',
+            'build': build,
+            'files': [name for name, _, _ in files],
+            'link': link(where.get('guild_id'), channel, posted),
+            'message': posted,
+            'channel': channel,
+            'left': UPLOADS_PER_HOUR - len(records) - 1,
+        }
 
     def post_direct(self, channel, text, reply_to, args):
         """a post that goes at once, with no draft, when the rules let it; else Refused naming the rule and, for the
@@ -6259,6 +6453,7 @@ TOOL_NAMES = (
     'discord_allowed',
     'discord_freeze',
     'discord_cancel',
+    'discord_tracer_upload',
 )
 
 
@@ -6619,8 +6814,41 @@ def tool_list(identity):
             'additionalProperties': False,
         },
     }
+    tracer = {
+        'name': 'discord_tracer_upload',
+        'description': (
+            f"Send a run of a ScarletNX build to Tracer, posted at once in Tracer's channel ({identity.key('TRACER_CHANNEL')}), "
+            'with no draft and outside the interval: its text is the build alone, "main" or "PR #N" for a pull '
+            "request's head, and files are 1 to 3 absolute paths, the run's .log first (Tracer takes the build's "
+            'commit from it), then its .jsonl report and its .csv samples, 10 MiB each at most. A file holding the '
+            f"bot's token is refused; the build passes the pre-harness's outbound rules. {UPLOADS_PER_HOUR} an hour at "
+            'most. Tracer answers in the channel, a report per run; an agent is told why when it makes none. Returns JSON '
+            '{"status": "sent", "build", "files", "link", "message", "channel", "left" (uploads left this hour)}.'
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'build': {'type': 'string', 'pattern': '^(main|PR #[1-9][0-9]{0,8})$', 'description': 'the build'},
+                'files': {
+                    'type': 'array',
+                    'items': {'type': 'string'},
+                    'minItems': 1,
+                    'maxItems': MOST_RUN_FILES,
+                    'description': "absolute paths: the run's .log first, then its .jsonl and .csv",
+                },
+            },
+            'required': ['build', 'files'],
+            'additionalProperties': False,
+        },
+    }
     owned = [allowed, freeze] if identity.command else []
-    return tools + ([upload] if identity.drawn else []) + owned + ([cancel] if identity.modes else [])
+    return (
+        tools
+        + ([upload] if identity.drawn else [])
+        + owned
+        + ([cancel] if identity.modes else [])
+        + ([tracer] if identity.tracer else [])
+    )
 
 
 def failure(rid, code, message, data=None):

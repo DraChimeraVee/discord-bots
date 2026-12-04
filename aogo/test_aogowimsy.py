@@ -628,6 +628,21 @@ class EnvFile(unittest.TestCase):
         self.assertIn('\n# AOGOWIMSY_DIRECT=1\n', example)
         self.assertIn(f'\n# AOGOWIMSY_DIRECT_MINUTES={aw.DIRECT_MINUTES}\n', example)
 
+    def test_the_tracer_channel_is_read_and_checked(self):
+        self.assertIsNone(aw.read_settings(self.env(GOOD_ENV)).tracer_channel)
+        settings = aw.read_settings(self.env(GOOD_ENV + f'AOGOWIMSY_TRACER_CHANNEL={HELP}\n'))
+        self.assertEqual(settings.tracer_channel, HELP)
+        self.assertIn('AOGOWIMSY_TRACER_CHANNEL', self.refused(GOOD_ENV + 'AOGOWIMSY_TRACER_CHANNEL=help\n'))
+        example = (HERE / 'aogowimsy.env.example').read_text()
+        self.assertIn('\n# AOGOWIMSY_TRACER_CHANNEL=', example)
+        self.assertNotIn('XUJIWIMSY_TRACER_CHANNEL', aw.XUJI.keys)  # AogoWimsy's alone
+        tool = Path(self.folder.name) / 'game-tag.py'
+        tool.write_text('')
+        self.assertEqual(aw.read_settings(self.env(GOOD_ENV + f'AOGOWIMSY_GAME_TAG={tool}\n')).game_tag, str(tool))
+        said = self.refused(GOOD_ENV + 'AOGOWIMSY_GAME_TAG=tools/game-tag.py\n')
+        self.assertIn('AOGOWIMSY_GAME_TAG is "tools/game-tag.py", not the absolute path of a file', said)
+        self.assertIn('\n# AOGOWIMSY_GAME_TAG=', example)
+
     def test_a_missing_file_says_so(self):
         with self.assertRaisesRegex(aw.Refused, 'nowhere.env cannot be read'):
             aw.read_settings(str(Path(self.folder.name) / 'nowhere.env'))
@@ -4064,6 +4079,181 @@ class Statused(Owned):
             'link': f'https://discord.com/channels/{guild}/{channel}/{posted["id"]}',
         }
         return dict(found, message=posted['id'], channel=channel, **extra)
+
+
+class TracerUpload(Statused):
+    """discord_tracer_upload: a run's files posted at once in Tracer's channel, its text the build alone"""
+
+    def setUp(self):
+        super().setUp()
+        self.bot.settings = self.settings._replace(tracer_channel=HELP)
+        self.run_log, self.report, self.samples = (self.home / n for n in ('run.log', 'report.jsonl', 'mem.csv'))
+        self.run_log.write_bytes(b'[   0.00] build: ScarletNX main 1234abc (clang 23.1.3, Linux x86_64)\n')
+        self.report.write_bytes(b'{"type":"summary","passed":1,"failed":0,"skipped":0,"crashed":0}\n')
+        self.samples.write_bytes(b't,rss_mib,cpu_pct\n0.5,129.7,97.7\n')
+
+    def upload(self, **args):
+        params = {'name': 'discord_tracer_upload', 'arguments': args}
+        result = self.server.handle({'jsonrpc': '2.0', 'id': 9, 'method': 'tools/call', 'params': params})
+        text = result['result']['content'][0]['text']
+        return text if result['result']['isError'] else json.loads(text)
+
+    def test_a_run_goes_at_once_its_text_the_build_alone(self):
+        files = [str(self.run_log), str(self.report), str(self.samples)]
+        said = self.upload(build='PR #3197', files=files)
+        posted = self.fake.last(HELP)
+        guild = self.fake.channels[HELP]['guild_id']
+        self.assertEqual(
+            said,
+            {
+                'status': 'sent',
+                'build': 'PR #3197',
+                'files': ['run.log', 'report.jsonl', 'mem.csv'],
+                'link': f'https://discord.com/channels/{guild}/{HELP}/{posted["id"]}',
+                'message': posted['id'],
+                'channel': HELP,
+                'left': aw.UPLOADS_PER_HOUR - 1,
+            },
+        )
+        self.assertEqual(posted['content'], 'PR #3197')
+        names = [(a['filename'], a['content_type']) for a in posted['attachments']]
+        self.assertEqual(
+            names, [('run.log', 'text/plain'), ('report.jsonl', 'application/x-ndjson'), ('mem.csv', 'text/csv')]
+        )
+        body = self.fake.posts('POST', f'/channels/{HELP}/messages')[-1][3]
+        self.assertEqual(body['allowed_mentions'], {'parse': []})  # it pings no one
+        self.assertEqual(self.fake.messages[DM], [])  # no draft
+        self.assertIn(
+            f'discord_tracer_upload: PR #3197, 3 file(s), message {posted["id"]} in channel {HELP}', self.logs
+        )
+        self.assertEqual(self.upload(build='main', files=[str(self.run_log)])['left'], aw.UPLOADS_PER_HOUR - 2)
+
+    def test_what_is_no_run_is_refused_naming_it(self):
+        big = self.home / 'big.log'
+        big.write_bytes(b'x' * (aw.MOST_RUN_BYTES + 1))
+        token = self.home / 'token.log'
+        token.write_bytes(f'a line with {TOKEN} in it\n'.encode())
+        (self.home / 'empty.log').write_bytes(b'')
+        shot = self.home / 'shot.png'
+        shot.write_bytes(PNG)
+        log = str(self.run_log)
+        for args, said in (
+            ({'build': '3197', 'files': [log]}, 'build is "3197", not "main" nor "PR #N"'),
+            ({'build': 'main, round 2', 'files': [log]}, 'build is "main, round 2", not "main" nor "PR #N"'),
+            ({'build': 'PR #0', 'files': [log]}, 'build is "PR #0"'),
+            (
+                {'build': 'main', 'files': [str(self.report), log]},
+                "files item 1 is report.jsonl: the run's .log goes first",
+            ),
+            ({'build': 'main', 'files': [log, str(shot)]}, "files item 2 is a .png: a run's files are log, jsonl, csv"),
+            ({'build': 'main', 'files': [log] * 4}, 'files names 4 files: a run carries 1 to 3'),
+            ({'build': 'main', 'files': ['run.log']}, 'files item 1 is "run.log", not an absolute path'),
+            ({'build': 'main', 'files': [str(big)]}, 'files item 1, big.log, is 10.0 MiB: Discord takes 10 MiB a file'),
+            ({'build': 'main', 'files': [str(self.home / 'empty.log')]}, 'is empty'),
+            (
+                {'build': 'main', 'files': [str(token)]},
+                "files item 1, token.log holds the bot's token at line 1",
+            ),
+            ({'build': 'main', 'files': []}, 'files is [], not a list of 1 to 3 absolute paths'),
+            ({'build': 'main'}, 'discord_tracer_upload needs files'),
+        ):
+            got = self.upload(**args)
+            self.assertIsInstance(got, str, args)
+            self.assertIn(said, got)
+            self.assertNotIn(TOKEN, got)
+        self.assertEqual(self.fake.messages[HELP], [])  # nothing went
+        self.bot.settings = self.settings  # no channel set
+        self.assertIn('AOGOWIMSY_TRACER_CHANNEL is not set', self.upload(build='main', files=[log]))
+
+    # a stand-in for the workspace's game-tag.py: its scan of stdin, a line a hit, for one made-up ID and one made-up
+    # name; exit 1 when it found one, 2 with FAIL in the text
+    FAKE_TAG = (
+        'import sys\n'
+        'text = sys.stdin.read()\n'
+        'if "FAIL" in text:\n'
+        '    print("game-tag: cannot read the key", file=sys.stderr)\n'
+        '    sys.exit(2)\n'
+        'hits = 0\n'
+        'for n, line in enumerate(text.split("\\n"), 1):\n'
+        '    if "0100abcdef012000" in line:\n'
+        '        print(f"-:{n}: game-12345678 0100abcdef012000")\n'
+        '        hits += 1\n'
+        '    if "Made Up Game" in line:\n'
+        '        print(f\'-:{n}: game-12345678, game-9abcdef0 "Made Up Game"\')\n'
+        '        hits += 1\n'
+        'sys.exit(1 if hits else 0)\n'
+    )
+
+    def tagging(self):
+        tool = self.home / 'game-tag.py'
+        tool.write_text(self.FAKE_TAG)
+        self.bot.settings = self.bot.settings._replace(game_tag=str(tool))
+
+    def test_the_copy_uploaded_is_scrubbed_and_the_file_stays(self):
+        self.tagging()
+        original = (
+            '[   0.00] ScarletNX - Made Up Game\n'
+            '[   0.00] build: ScarletNX main 1234abc (clang 23.1.3, Linux x86_64)\n'
+            '[   0.30] game: 0100abcdef012000, version 1.0.0\n'
+            '[   0.40] loading /home/someone/games/save.bin and /root/fleet/run.log\n'
+            '[   0.50] amberlith runs as 0100000000001000; net: 192.168.1.20 and fd12:3456::1; mail me@example.com\n'
+        )
+        self.run_log.write_text(original)
+        self.assertIsInstance(self.upload(build='main', files=[str(self.run_log)]), dict)
+        posted = self.fake.last(HELP)
+        sent = self.fake.blobs[urllib.parse.urlsplit(posted['attachments'][0]['url']).path][0].decode()
+        self.assertEqual(
+            sent,
+            '[   0.00] ScarletNX - game-12345678\n'
+            '[   0.00] build: ScarletNX main 1234abc (clang 23.1.3, Linux x86_64)\n'
+            '[   0.30] game: game-12345678, version 1.0.0\n'
+            '[   0.40] loading ~/games/save.bin and ~/fleet/run.log\n'
+            '[   0.50] amberlith runs as 0100000000001000; net: [ip] and [ip]; mail [email]\n',
+        )
+        self.assertEqual(self.run_log.read_text(), original)  # the file on disk as it was
+
+    def test_what_survives_the_scrub_is_refused_naming_the_rule_and_the_line(self):
+        self.tagging()
+        github = 'ghp_' + 'A1b2C3d4' * 5  # made up, of a GitHub token's shape
+        for lines, value, said in (
+            (['a line', 'from /tmp/claude-1000/x'], '/tmp/claude-1000/x', 'machine-path at line 2'),
+            (['a line', 'a line', f'auth {github}'], github, 'github-token at line 3'),
+            (['another game: 0100fedcba987000'], '0100fedcba987000', 'title-id at line 1'),
+        ):
+            self.run_log.write_text('\n'.join(lines) + '\n')
+            got = self.upload(build='main', files=[str(self.run_log)])
+            self.assertEqual(
+                got,
+                'files item 1, run.log still holds what the pre-harness keeps from going, after the scrub: ' + said,
+            )
+            self.assertNotIn(value, got)  # never the text
+        self.run_log.write_text('a line that makes it FAIL\n')
+        self.assertEqual(
+            self.upload(build='main', files=[str(self.run_log)]),
+            'files item 1, run.log: game-tag.py ended with 2: game-tag: cannot read the key',
+        )
+        self.bot.settings = self.bot.settings._replace(game_tag=None)  # no tool: a title ID is the rules' to find
+        self.run_log.write_text('game: 0100abcdef012000\n')
+        self.assertIn('title-id at line 1', self.upload(build='main', files=[str(self.run_log)]))
+        self.assertEqual(self.fake.messages[HELP], [])
+
+    def test_sixty_an_hour_then_the_next_said_with_its_time(self):
+        for _ in range(aw.UPLOADS_PER_HOUR):
+            self.assertIsInstance(self.upload(build='main', files=[str(self.run_log)]), dict)
+        said = self.upload(build='main', files=[str(self.run_log)])
+        after = self.now + 3600
+        self.assertEqual(
+            said,
+            f'60 runs went to Tracer in the last hour, the most (60): the next goes from {aw.hour_minute(after)} UTC '
+            f'({aw.utc(after)})',
+        )
+        self.now += 3601
+        self.assertEqual(self.upload(build='main', files=[str(self.run_log)])['left'], aw.UPLOADS_PER_HOUR - 1)
+
+    def test_it_is_aogowimsys_alone(self):
+        self.assertIn('discord_tracer_upload', [t['name'] for t in aw.tool_list(aw.AOGO)])
+        self.assertNotIn('discord_tracer_upload', [t['name'] for t in aw.tool_list(aw.XUJI)])
+        self.assertNotIn('discord_tracer_upload', [t['name'] for t in aw.tool_list(aw.GENA)])
 
 
 class Direct(Statused):
