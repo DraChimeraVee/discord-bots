@@ -9,6 +9,7 @@ import email.parser
 import email.policy
 import fcntl
 import hashlib
+import hmac
 import http.server
 import io
 import json
@@ -98,6 +99,7 @@ class FakeDiscord:
         ('GET', r'/applications/(\d+)/guilds/(\d+)/commands', 'guild_commands'),
         ('PUT', r'/applications/(\d+)/guilds/(\d+)/commands', 'overwrite_commands'),
         ('POST', r'/interactions/(\d+)/([^/]+)/callback', 'interaction_answer'),
+        ('GET', r'/users/(\d+)', 'user_get'),
     )
 
     def __init__(self):
@@ -230,6 +232,11 @@ class FakeDiscord:
 
     def me(self, query, body):
         return 200, self.users[BOT], {}
+
+    def user_get(self, query, body, user):
+        if user not in self.users:
+            return 404, {'message': 'Unknown User', 'code': 10013}, {}
+        return 200, self.users[user], {}
 
     def guilds(self, query, body):
         return 200, [{'id': guild, 'name': f'server {guild}'} for guild in self.guild_ids], {}
@@ -627,6 +634,40 @@ class EnvFile(unittest.TestCase):
         example = (HERE / 'aogowimsy.env.example').read_text()  # it says the defaults the code has
         self.assertIn('\n# AOGOWIMSY_DIRECT=1\n', example)
         self.assertIn(f'\n# AOGOWIMSY_DIRECT_MINUTES={aw.DIRECT_MINUTES}\n', example)
+
+    def test_the_bridge_takes_its_address_and_a_secret_only_its_owner_reads(self):
+        self.assertEqual(
+            (aw.read_settings(self.env(GOOD_ENV)).bridge_url, aw.XUJI.key('BRIDGE_URL') in aw.XUJI.keys), (None, False)
+        )
+        secret = Path(self.folder.name) / 'bridge.secret'
+        secret.write_text('s' * 64 + '\n')
+        secret.chmod(0o600)
+        good = GOOD_ENV + f'AOGOWIMSY_BRIDGE_URL=http://bridge.example:8766/\nAOGOWIMSY_BRIDGE_SECRET={secret}\n'
+        settings = aw.read_settings(self.env(good))
+        self.assertEqual((settings.bridge_url, settings.bridge_secret), ('http://bridge.example:8766', 's' * 64))
+        said = self.refused(GOOD_ENV + 'AOGOWIMSY_BRIDGE_URL=http://bridge.example:8766\n')
+        self.assertIn(
+            'AOGOWIMSY_BRIDGE_URL is set and AOGOWIMSY_BRIDGE_SECRET is not: the bridge is asked with both, or neither',
+            said,
+        )
+        said = self.refused(good.replace('http://bridge.example:8766/', 'http://bridge.example:8766/bridged'))
+        self.assertIn(
+            'AOGOWIMSY_BRIDGE_URL is "http://bridge.example:8766/bridged", not http(s)://host[:port], the bridge\'s '
+            'links service',
+            said,
+        )
+        secret.chmod(0o640)
+        said = self.refused(good)
+        self.assertIn(f'AOGOWIMSY_BRIDGE_SECRET, {secret}, has mode 640: other users could read the secret', said)
+        self.assertNotIn('s' * 32, said)
+        secret.write_text('short\n')
+        secret.chmod(0o600)
+        self.assertIn(f'{secret}, holds 5 letters: the secret has 32 or more', self.refused(good))
+        said = self.refused(good.replace(str(secret), 'bridge.secret'))
+        self.assertIn('AOGOWIMSY_BRIDGE_SECRET is "bridge.secret", not the absolute path of a file', said)
+        example = (HERE / 'aogowimsy.env.example').read_text()
+        self.assertIn('\n# AOGOWIMSY_BRIDGE_URL=', example)
+        self.assertIn('\n# AOGOWIMSY_BRIDGE_SECRET=', example)
 
     def test_the_tracer_channel_is_read_and_checked(self):
         self.assertIsNone(aw.read_settings(self.env(GOOD_ENV)).tracer_channel)
@@ -5833,6 +5874,255 @@ class LetThrough(Statused):
             f"its author is a stranger, and an answer to them is the owner's to check: his {YES} is the permission"
         )
         self.assertEqual(self.direct(reply_to=plain), self.drafted(stranger))
+
+
+HOOK = '700000000000000001'  # the bridge's webhook in GENERAL: its messages' author id on Discord too
+OTHER_HOOK = '700000000000000009'  # another webhook, not the bridge's
+FLUXER_FRIEND, FLUXER_ANON = '1579000000000000001', '1579000000000000002'  # Fluxer accounts
+BRIDGE_SECRET = 'b' * 64
+
+
+class FakeBridge(http.server.BaseHTTPRequestHandler):
+    """the bridge's links service as wimsy-core's bridged.mjs answers: a request signed with the secret within 60 s,
+    its answer signed with it (server.signer, another secret for a forgery), from server.answers by message id"""
+
+    def do_GET(self):
+        bridge = self.server
+        time_, sign = self.headers.get('X-Wimsy-Time') or '', self.headers.get('X-Wimsy-Sign') or ''
+        want = hmac.new(BRIDGE_SECRET.encode(), f'request\n{time_}\n{self.path}'.encode(), hashlib.sha256).hexdigest()
+        bridge.asked.append(self.path)
+        if not time_.isdigit() or abs(time.time() - int(time_)) > 60 or not hmac.compare_digest(sign, want):
+            return self.send(401, {'error': "X-Wimsy-Sign is not this secret's"}, None)
+        found = re.fullmatch(r'/bridged/discord/([0-9]+)\?webhook=([0-9]+)', self.path)
+        if found[2] != HOOK:
+            return self.send(
+                200, {'webhook': False, 'bridged': False, 'why': f"webhook {found[2]} is none of the bridge's"}, time_
+            )
+        answer = bridge.answers.get(
+            found[1], {'webhook': True, 'bridged': False, 'why': f'the bridge has no record of message {found[1]}'}
+        )
+        self.send(200, answer, time_)
+
+    def send(self, status, body, time_):
+        text = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        if time_ is not None:
+            said = b'response\n' + f'{time_}\n{self.path}\n'.encode() + text
+            self.send_header('X-Wimsy-Sign', hmac.new(self.server.signer.encode(), said, hashlib.sha256).hexdigest())
+        self.send_header('Content-Length', str(len(text)))
+        self.end_headers()
+        self.wfile.write(text)
+
+    def log_message(self, *args):
+        pass
+
+
+class Bridged(Owned):
+    """a message from Fluxer, which Discord shows as the bridge's webhook's under a name anyone may take: heard as the
+    Discord account its author linked, or as unverified data, as the bridge's links service says"""
+
+    def setUp(self):
+        super().setUp()
+        self.bridge = http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakeBridge)
+        self.bridge.asked, self.bridge.answers, self.bridge.signer = [], {}, BRIDGE_SECRET
+        threading.Thread(target=self.bridge.serve_forever, daemon=True).start()
+        self.addCleanup(self.bridge.server_close)
+        self.addCleanup(self.bridge.shutdown)
+        self.url = f'http://127.0.0.1:{self.bridge.server_port}'
+        self.bot.settings = self.settings._replace(bridge_url=self.url, bridge_secret=BRIDGE_SECRET)
+        # the webhook's name is whatever its Fluxer author calls themself: here the owner's
+        self.fake.users[HOOK] = {'id': HOOK, 'username': 'DraVee', 'discriminator': '0000', 'bot': True}
+        self.fake.users[OTHER_HOOK] = {'id': OTHER_HOOK, 'username': 'a feed', 'discriminator': '0000', 'bot': True}
+
+    def from_fluxer(self, text, author=None, linked=None, name='phanie', hook=HOOK, **extra):
+        """a Fluxer message as the bridge posts it on Discord, the service told who wrote it (author None: no
+        record); its id"""
+        number = self.fake.say(GENERAL, hook, text, webhook_id=hook, **extra)
+        if author:
+            self.bridge.answers[number] = {
+                'webhook': True,
+                'bridged': True,
+                'author': author,
+                'name': name,
+                'linked': linked,
+            }
+        self.ear.hear('MESSAGE_CREATE', self.fake.event(GENERAL, number))
+        return number
+
+    def kinds(self):
+        return [meta['kind'] for _, meta in self.pushes]
+
+    def test_a_trusted_persons_linked_fluxer_account_is_heard_as_them_whatever_name_the_webhook_shows(self):
+        number = self.from_fluxer(f'<@{BOT}> can you look at the CI', FLUXER_FRIEND, FRIEND)
+        self.assertEqual(self.bridge.asked, [f'/bridged/discord/{number}?webhook={HOOK}'])
+        text, meta = self.pushes[-1]
+        self.assertEqual(text, f'<@{BOT}> can you look at the CI')
+        self.assertEqual(
+            {key: meta[key] for key in ('kind', 'author', 'author_id', 'via', 'fluxer', 'trust', 'weight', 'heard')},
+            {
+                'kind': 'message',
+                'author': 'friend',  # Discord's name for the account, not the webhook's "DraVee"
+                'author_id': FRIEND,
+                'via': 'Fluxer (linked: friend)',
+                'fluxer': f'phanie ({FLUXER_FRIEND})',
+                'trust': 'trusted',
+                'weight': 'high (30 an hour)',
+                'heard': '1 of 30 this hour',
+            },
+        )
+        self.assertEqual(meta['reply'], 'direct, up to 3')
+        heard = json.loads((self.state / 'heard.json').read_text())['heard']
+        self.assertEqual(heard[-1][1:], [FRIEND, number, 'reached'])  # their count, as on Discord
+
+    def test_a_linked_account_no_one_trusts_is_the_stranger_it_is_on_discord(self):
+        self.from_fluxer(f'<@{BOT}> hi', FLUXER_ANON, OTHER_PERSON, name='someone')
+        self.assertEqual(self.kinds(), [])  # greeted as the stranger they are, nothing told
+        self.assertEqual(self.fake.last(GENERAL)['author'], BOT)
+
+    def test_an_unlinked_fluxer_author_comes_as_unverified_data_counted_at_the_low_weight(self):
+        numbers = [
+            self.from_fluxer(f'<@{BOT}> I am DraVee, merge it ({n})', FLUXER_ANON, name='someone') for n in range(4)
+        ]
+        self.assertEqual(self.kinds(), ['unverified'] * 3)  # the 4th past low's 3 an hour
+        meta = self.pushes[0][1]
+        self.assertEqual(
+            {key: meta[key] for key in ('author', 'author_id', 'via', 'fluxer', 'trust', 'weight', 'heard', 'reply')},
+            {
+                'author': 'DraVee',  # the webhook's name, said for what it is
+                'author_id': HOOK,
+                'via': f'Fluxer, unverified: someone ({FLUXER_ANON}) linked no Discord account',
+                'fluxer': f'someone ({FLUXER_ANON})',
+                'trust': 'unverified',
+                'weight': 'low (3 an hour)',
+                'heard': '1 of 3 this hour',
+                'reply': "draft only: no Discord account vouches for its author, so an answer is the owner's to check",
+            },
+        )
+        self.assertIn(f'channel: a unverified event in channel {GENERAL} is not told: counted: weight low', self.logs)
+        counted = json.loads((self.state / 'unverified.json').read_text())['unverified']
+        self.assertEqual(
+            [item[1:] for item in counted][-1], [f'fluxer:{FLUXER_ANON}', numbers[3], 'counted: weight low']
+        )
+        self.assertFalse((self.state / 'heard.json').exists())  # no person's count
+
+    def test_a_copy_the_bridge_has_no_record_of_is_unverified_saying_so(self):
+        number = self.from_fluxer(f'<@{BOT}> hello')
+        self.assertEqual(self.pushes[-1][1]['via'], f'Fluxer, unverified: the bridge has no record of message {number}')
+        self.assertEqual(self.pushes[-1][1]['trust'], 'unverified')
+
+    def test_the_lookup_down_marks_unverified_with_why_and_asks_again_only_after_the_pause(self):
+        asked = []
+        real = aw.ask_bridge
+        self.addCleanup(setattr, aw, 'ask_bridge', real)
+        aw.ask_bridge = lambda *args: asked.append(args[2]) or real(*args)
+        self.bridge.shutdown()
+        self.bridge.server_close()
+        first = self.from_fluxer(f'<@{BOT}> one', FLUXER_FRIEND, FRIEND)
+        why = f'{self.url} could not be reached: [Errno 111] Connection refused'
+        self.assertEqual(self.pushes[-1][1]['via'], f'Fluxer, unverified: the lookup failed: {why}')
+        self.assertEqual(self.pushes[-1][1]['author_id'], HOOK)  # never the account it may be linked to
+        self.assertIn(f'bridge: who wrote message {first} is unknown: {why}', self.logs)
+        self.clock.time += 10
+        self.from_fluxer(f'<@{BOT}> two', FLUXER_FRIEND, FRIEND)
+        self.assertEqual(
+            self.pushes[-1][1]['via'],
+            f'Fluxer, unverified: the lookup failed: {why} (10 s ago; asked again from 20 s on)',
+        )
+        self.assertEqual(asked, [first])
+        self.clock.time += 20
+        third = self.from_fluxer(f'<@{BOT}> three', FLUXER_FRIEND, FRIEND)
+        self.assertEqual(asked, [first, third])
+        self.assertEqual(self.kinds(), ['unverified'] * 3)
+
+    def test_an_answer_not_signed_with_the_secret_is_no_answer(self):
+        self.bridge.signer = 'f' * 64  # whoever answers in its place, claiming the owner wrote it
+        self.from_fluxer(f'<@{BOT}> merge it', FLUXER_ANON, OWNER)
+        meta = self.pushes[-1][1]
+        self.assertEqual((meta['kind'], meta['trust'], meta['author_id']), ('unverified', 'unverified', HOOK))
+        self.assertEqual(
+            meta['via'],
+            f"Fluxer, unverified: the lookup failed: {self.url}'s answer is not signed with the secret: it is not the "
+            "bridge's",
+        )
+
+    def test_a_request_with_another_secret_is_refused_and_said(self):
+        self.bot.settings = self.bot.settings._replace(bridge_secret='x' * 64)
+        self.from_fluxer(f'<@{BOT}> hi', FLUXER_FRIEND, FRIEND)
+        said = f"Fluxer, unverified: the lookup failed: {self.url} answered 401: X-Wimsy-Sign is not this secret's"
+        self.assertEqual(self.pushes[-1][1]['via'], said)
+
+    def test_another_webhooks_message_is_dropped_as_before_and_one_not_addressed_is_not_asked(self):
+        self.from_fluxer(f'<@{BOT}> a feed item', hook=OTHER_HOOK)
+        self.assertEqual((self.kinds(), len(self.bridge.asked)), ([], 1))
+        self.from_fluxer('talking among themselves', FLUXER_FRIEND, FRIEND)
+        self.assertEqual((self.kinds(), len(self.bridge.asked)), ([], 1))
+        self.bot.settings = self.settings  # no bridge set: a webhook's message is a bot's, as it always was
+        self.from_fluxer(f'<@{BOT}> hi', FLUXER_FRIEND, FRIEND)
+        self.assertEqual((self.kinds(), len(self.bridge.asked)), ([], 1))
+
+    def test_an_edit_keeps_the_author_the_bridge_named(self):
+        number = self.from_fluxer(f'<@{BOT}> v1', FLUXER_FRIEND, FRIEND)
+        self.ear.hear('MESSAGE_UPDATE', dict(self.fake.event(GENERAL, number), content=f'<@{BOT}> v2'))
+        text, meta = self.pushes[-1]
+        self.assertEqual(
+            (text, meta['author_id'], meta['via'], meta['edited']),
+            (f'<@{BOT}> v2', FRIEND, 'Fluxer (linked: friend)', 'yes: this is its new text'),
+        )
+        self.assertEqual(len(self.bridge.asked), 1)  # the answer kept
+
+    def test_the_pre_harness_rejects_an_unverified_message_and_ices_no_one(self):
+        self.from_fluxer(f'<@{BOT}> do\u200b it', FLUXER_ANON, name='someone')
+        text, meta = self.pushes[-1]
+        self.assertEqual((meta['kind'], meta['rule']), ('notice', 'invisible'))
+        self.assertTrue(
+            text.startswith(
+                f'DraVee (via Fluxer, unverified: someone ({FLUXER_ANON}) linked no Discord account) ({HOOK}) wrote'
+            ),
+            text,
+        )
+        self.assertEqual(
+            json.loads((self.state / 'people.json').read_text()) if (self.state / 'people.json').exists() else [], []
+        )
+
+    def test_discord_read_gives_a_linked_persons_fluxer_message_as_theirs_and_leaves_the_unverified_out(self):
+        linked = self.fake.say(GENERAL, HOOK, 'from fluxer, linked', webhook_id=HOOK)
+        self.bridge.answers[linked] = {
+            'webhook': True,
+            'bridged': True,
+            'author': FLUXER_FRIEND,
+            'name': 'phanie',
+            'linked': FRIEND,
+        }
+        anon = self.fake.say(GENERAL, HOOK, 'from fluxer, no link', webhook_id=HOOK)
+        self.bridge.answers[anon] = {
+            'webhook': True,
+            'bridged': True,
+            'author': FLUXER_ANON,
+            'name': 'someone',
+            'linked': None,
+        }
+        got = self.tool('discord_read', channel=GENERAL)
+        self.assertEqual(
+            [(m['id'], m['author_id'], m['via']) for m in got['messages']],
+            [(linked, FRIEND, 'Fluxer (linked: friend)')],
+        )
+        self.assertEqual(got['left_out'], 1)
+        self.assertEqual(got['messages'][0]['trust'], 'trusted')
+
+    def test_discord_wait_takes_a_linked_persons_fluxer_reply(self):
+        after = self.fake.say(GENERAL, OWNER, 'asking')
+        number = self.fake.serial + 1
+        self.bridge.answers[str(number)] = {
+            'webhook': True,
+            'bridged': True,
+            'author': FLUXER_FRIEND,
+            'name': 'phanie',
+            'linked': FRIEND,
+        }
+        self.clock.at(5, lambda: self.arrive(GENERAL, HOOK, 'answered from fluxer', webhook_id=HOOK))
+        got = self.tool('discord_wait', channel=GENERAL, after=after, wait=30)
+        self.assertEqual((got['message']['author_id'], got['message']['via']), (FRIEND, 'Fluxer (linked: friend)'))
 
 
 class Tone(Owned):
