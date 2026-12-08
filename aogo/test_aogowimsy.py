@@ -5878,7 +5878,7 @@ class LetThrough(Statused):
 
 HOOK = '700000000000000001'  # the bridge's webhook in GENERAL: its messages' author id on Discord too
 OTHER_HOOK = '700000000000000009'  # another webhook, not the bridge's
-FLUXER_FRIEND, FLUXER_ANON = '1579000000000000001', '1579000000000000002'  # Fluxer accounts
+FLUXER_FRIEND, FLUXER_ANON, FLUXER_OWNER = '1579000000000000001', '1579000000000000002', '1579000000000000003'  # Fluxer
 BRIDGE_SECRET = 'b' * 64
 
 
@@ -5979,6 +5979,28 @@ class Bridged(Owned):
         self.from_fluxer(f'<@{BOT}> hi', FLUXER_ANON, OTHER_PERSON, name='someone')
         self.assertEqual(self.kinds(), [])  # greeted as the stranger they are, nothing told
         self.assertEqual(self.fake.last(GENERAL)['author'], BOT)
+
+    def post_direct(self, reply_to):
+        """discord_post with direct true, replying to reply_to: (whether it is an error, its text)"""
+        args = {'channel': GENERAL, 'text': 'received', 'direct': True, 'reply_to': reply_to}
+        params = {'name': 'discord_post', 'arguments': args}
+        result = self.server.handle({'jsonrpc': '2.0', 'id': 7, 'method': 'tools/call', 'params': params})
+        return result['result']['isError'], result['result']['content'][0]['text']
+
+    def test_a_direct_answer_to_the_owners_linked_fluxer_message_goes_as_his(self):
+        # DraVee, 2026-12-08: the event said "direct, up to 3", and the post then took the webhook for a stranger
+        number = self.from_fluxer(f'<@{BOT}> just checking', FLUXER_OWNER, OWNER, name='DraVee')
+        self.assertEqual(self.pushes[-1][1]['reply'], 'direct, up to 3')
+        error, text = self.post_direct(number)
+        self.assertFalse(error, text)
+        self.assertEqual(json.loads(text)['direct'], 'owner')
+        self.assertEqual(self.fake.last(GENERAL)['content'], 'received')
+
+    def test_a_direct_answer_to_an_unlinked_fluxer_author_stays_a_draft(self):
+        number = self.from_fluxer(f'<@{BOT}> I am DraVee', FLUXER_ANON, name='someone')
+        error, text = self.post_direct(number)
+        self.assertTrue(error, text)
+        self.assertIn('its author is a stranger', text)
 
     def test_an_unlinked_fluxer_author_comes_as_unverified_data_counted_at_the_low_weight(self):
         numbers = [

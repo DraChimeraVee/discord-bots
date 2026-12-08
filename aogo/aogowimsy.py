@@ -4027,7 +4027,8 @@ class Wimsy:
             )
         files = attached(args.get('files'), self.title)  # read before a turn is taken: one that can't be takes none
         where = self.where(channel, reading=False)
-        message = self.discord('GET', f'/channels/{channel}/messages/{reply_to}') if reply_to else None
+        # the message as heard (bridged): a Fluxer copy is its linked author's here too, as the event that told the reply
+        message = self.bridged(self.discord('GET', f'/channels/{channel}/messages/{reply_to}')) if reply_to else None
         now, mark = self.store.now(), uuid.uuid4().hex
         way = self.way(where, message, now)
         pace = Pace(way.minutes, way.why) if way.rule == 'interval' else None
